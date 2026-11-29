@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.cookiejar import CookieJar
 import json
 import os
+from pathlib import Path
 import re
 import secrets
 import subprocess
@@ -63,6 +64,63 @@ def member(admin, origin, tenant, password, role):
     session = Session(origin)
     assert session.login(tenant, email, password) == account
     return session, account["account_id"]
+
+
+def verify_baseline_differences(origin, tenant, password, product, signer, base, first, criterion, evidence):
+    from playwright.sync_api import expect, sync_playwright
+
+    updated = "Publish the header in ISO date order."
+    change = product.call(base + "/changes", "POST", dict(baseline_id=first["id"], reason="Export agreement updated",
+                          criteria=[dict(criterion_id=criterion, title="Format", statement=updated)]), 201)
+    signer.call(f"{base}/changes/{change['id']}/decision", "POST", dict(decision="approved", note="Agreed"))
+    addition = product.call(base + "/requirements", "POST", dict(code="checksum", title="Checksum", summary="Publish a digest"), 201)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        sessions = []
+        for width in (1440, 390):
+            context = browser.new_context(viewport={"width": width, "height": 900})
+            page = context.new_page()
+            page.goto(origin)
+            login = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", "product@example.test"), ("密码", password)):
+                login.get_by_label(label).fill(value)
+            login.get_by_role("button", name="登录").press("Enter")
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="dispatch", exact=False).press("Enter")
+            page.locator("#baselines").get_by_role("button", name="B1", exact=False).press("Enter")
+            diff = page.get_by_role("region", name="冻结范围差异")
+            revised = diff.locator(".baseline-difference").filter(has_text="export / c1 · 已修订")
+            expect(revised.get_by_text(first["criteria"][0]["statement"], exact=True)).to_be_visible()
+            expect(revised.get_by_text(updated, exact=True)).to_be_visible()
+            columns = revised.locator(".baseline-difference-columns")
+            stacked = columns.evaluate("node => node.lastElementChild.getBoundingClientRect().top > node.firstElementChild.getBoundingClientRect().top")
+            assert stacked == (width == 390)
+            expect(diff.locator(".baseline-difference").filter(has_text="checksum · 新增需求").get_by_text("待添加验收标准")).to_be_visible()
+            expect(diff.get_by_role("heading", name="history / c2", exact=False)).to_have_count(0)
+            assert page.evaluate("() => document.documentElement.scrollWidth === innerWidth")
+            diff.screenshot(path=evidence / f"scope-diff-before-{width}.png")
+            sessions.append((width, page))
+
+        product.call(f"{base}/requirements/{addition['id']}/criteria", "POST", dict(code="sha", title="File digest",
+                     statement="Display the SHA-256 for the exact export."), 201)
+        preview = product.call(base + "/scope")
+        second = product.call(base + "/baselines", "POST", dict(title="Revised dispatch scope", scope_digest=preview["scope_digest"]), 201)
+        assert second["manifest_digest"] == preview["scope_digest"]
+        assert product.call(f"{base}/baselines/{first['id']}") == first
+        for width, page in sessions:
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="dispatch", exact=False).press("Enter")
+            baselines = page.locator("#baselines")
+            diff = page.get_by_role("region", name="冻结范围差异")
+            baselines.get_by_role("button", name="B2", exact=False).press("Enter")
+            expect(diff.get_by_text("验收标准与需求范围一致。", exact=True)).to_be_visible()
+            expect(page.locator("#baseline-detail code").first).to_have_text(second["manifest_digest"])
+            baselines.get_by_role("button", name="B1", exact=False).press("Enter")
+            expect(diff.get_by_role("heading", name="checksum / sha · 新增", exact=True)).to_be_visible()
+            expect(diff.get_by_text("Display the SHA-256 for the exact export.", exact=True)).to_be_visible()
+            expect(page.locator("#baseline-detail code").first).to_have_text(first["manifest_digest"])
+            diff.screenshot(path=evidence / f"scope-diff-after-{width}.png")
+        browser.close()
+    print("FR-01 browser: B1 and draft show revision and uncovered requirement side by side, B2 matches the frozen draft, B1 remains unchanged.")
 
 
 def run(origin, parallel_origin):
@@ -133,6 +191,8 @@ def run(origin, parallel_origin):
     assert any(row["details"].get("previous_revision_id") == criterion["revision"]["id"] for row in timeline)
     product.call(f"{base}/members/{engineer_id}", "PUT", {"enabled": False})
     assert engineer.call(frozen_url, status=404)["error"] == "project_not_found"
+    if evidence := os.getenv("DELIVERY_BASELINE_BROWSER_EVIDENCE"):
+        verify_baseline_differences(origin, tenant, password, product, signer, base, baseline, criterion["id"], Path(evidence))
     print("AC-01–02 passed: historical charter and criteria, stale scope, concurrent freeze, review gate, and membership isolation.")
 
 

@@ -335,6 +335,59 @@ async function readCriterionHistory(id, target, after) {
   }
 }
 
+function renderBaselineDifferences() {
+  const region = $('baseline-differences');
+  const content = $('baseline-differences-content');
+  const {baseline, scope} = state;
+  content.replaceChildren();
+  region.hidden = !baseline || !scope || !canPlan();
+  if (region.hidden) return;
+
+  const heading = 'B' + baseline.sequence + '　' + baseline.title;
+  content.append(textNode('p', heading + ' 与当前待冻结范围'));
+  const frozen = new Map(baseline.criteria.map(item => [item.criterion_id, item]));
+  const draft = new Map(scope.criteria.map(item => [item.criterion_id, item]));
+  const criterionIDs = new Set([...frozen.keys(), ...draft.keys()]);
+
+  function side(label, item, uncovered) {
+    const column = document.createElement('div');
+    column.append(textNode('h5', label));
+    if (item) {
+      column.append(textNode('p', item.requirement.title), textNode('p', item.requirement.summary),
+        textNode('p', item.title + ' · v' + item.version), textNode('p', item.statement));
+    } else if (uncovered) {
+      column.append(textNode('p', uncovered.title), textNode('p', '待添加验收标准'));
+    } else {
+      column.append(textNode('p', '无此项'));
+    }
+    return column;
+  }
+
+  function difference(name, before, after, uncovered) {
+    const row = document.createElement('article');
+    row.className = 'baseline-difference';
+    const columns = document.createElement('div');
+    columns.className = 'baseline-difference-columns';
+    columns.append(side('已冻结', before), side('待冻结', after, uncovered));
+    row.append(textNode('h4', name), columns);
+    content.append(row);
+  }
+
+  for (const id of criterionIDs) {
+    const before = frozen.get(id);
+    const after = draft.get(id);
+    if (before && after && before.revision_id === after.revision_id && before.requirement.title === after.requirement.title &&
+        before.requirement.summary === after.requirement.summary) continue;
+    const item = after || before;
+    const change = before && after ? '已修订' : after ? '新增' : '已移出';
+    difference(item.requirement.code + ' / ' + item.code + ' · ' + change, before, after);
+  }
+  for (const requirement of scope.uncovered_requirements) {
+    difference(requirement.code + ' · 新增需求', null, null, requirement);
+  }
+  if (content.childElementCount === 1) content.append(textNode('p', '验收标准与需求范围一致。'));
+}
+
 async function viewBaseline(id) {
   const baseline = await call(projectPath('/baselines/') + id);
   state.baseline = baseline;
@@ -343,6 +396,7 @@ async function viewBaseline(id) {
     textNode('p', '章程 v' + baseline.charter_version + '　' + baseline.charter_snapshot.charter),
     textNode('code', baseline.manifest_digest),
     ...baseline.criteria.map(item => showCriterion(item, false)));
+  renderBaselineDifferences();
   if (canPlan()) {
     resetProposal();
     $('proposal-baseline').textContent = 'B' + baseline.sequence + '　' + baseline.title;
@@ -354,6 +408,7 @@ async function viewBaseline(id) {
 
 async function readScope() {
   state.scope = await call(projectPath('/scope'));
+  renderBaselineDifferences();
   const requirements = new Map();
   for (const item of state.scope.uncovered_requirements) requirements.set(item.id, item);
   for (const item of state.scope.criteria) requirements.set(item.requirement.id, item.requirement);
@@ -672,7 +727,8 @@ function readRepositoryEvents(id) {
 function resetDeliveryViews() {
   $('train-board').hidden = true;
   for (const id of ['train-services','train-environments','train-editors','train-list','train-detail']) $(id).replaceChildren();
-  state.baseline = state.change = state.work = state.sprint = state.repository = null;
+  state.scope = state.baseline = state.change = state.work = state.sprint = state.repository = null;
+  renderBaselineDifferences();
   resetProposal();
   for (const id of ['changes', 'change-detail', 'sprints', 'sprint-detail', 'work-items', 'work-detail',
     'repositories', 'repository-detail', 'snapshot-detail', 'repository-events', 'git-links']) {

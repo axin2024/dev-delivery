@@ -57,6 +57,13 @@ fieldset { display: grid; gap: .7rem; margin: .7rem 0; border: 1px solid #cdd9e2
 #artifacts { display: grid; }
 #artifacts article { min-width: 0; overflow-wrap: anywhere; }
 #artifacts details, #artifacts .copyable-value { margin: .35rem 0; }
+#baseline-differences { margin-block: 1rem; }
+.baseline-difference { overflow-wrap: anywhere; }
+.baseline-difference h4 { margin: 0 0 .55rem; }
+.baseline-difference-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .65rem; }
+.baseline-difference-columns > div { padding: .6rem; border: 1px solid #dce5ec; border-radius: .35rem; }
+.baseline-difference-columns h5 { font-size: .9rem; margin: 0 0 .3rem; }
+.baseline-difference-columns p { margin: .25rem 0; }
 #candidate-detail { overflow-wrap: anywhere; }
 .copyable-value { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; }
 .copyable-value code { min-width: 0; }

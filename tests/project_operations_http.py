@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 
 from release_candidates_http import content
 
@@ -160,6 +161,19 @@ def verify_review_link(origin, allowed, unrelated, external, credentials, revoke
             page.goto(f"{origin}/?review-package={unrelated['id']}")
             expect(page.get_by_role("status")).to_have_text("找不到已授权的交付包。")
             expect(page.get_by_text(unrelated["title"], exact=False)).to_have_count(0)
+
+        workbench = '#external-package-detail'
+        options = {"project": "dev-delivery", "target": destination, "storageState": pages[0].context.storage_state()}
+        visual = os.getenv("V3_TEST_VISUAL")
+        if visual:
+            subprocess.run(["node", visual], input=json.dumps({**options, "content": f"{workbench} h2",
+                           "control": f"{workbench} a[download]", "output": str(evidence / "visual")}),
+                           text=True, encoding="utf-8", check=True)
+        cold_load = os.getenv("V3_TEST_COLD_LOAD")
+        if cold_load:
+            subprocess.run(["node", cold_load], input=json.dumps({**options, "selector": f"{workbench} h2",
+                           "expectedText": allowed['title'], "output": str(evidence / 'cold-load.json')}),
+                           text=True, encoding="utf-8", check=True)
 
         revoke()
         for page in pages:

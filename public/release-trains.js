@@ -57,6 +57,70 @@ async function trainPages(path) {
   return items;
 }
 
+async function trainCalendar(openTrain) {
+  const area = $('train-calendar');
+  const current = area.querySelector('input');
+  const wasOpen = area.querySelector('details')?.open ?? false;
+  const panel = trainEditor('生产变更窗口日历', [['month','日历月份（UTC）','month']], () => read(month.value));
+  const month = panel.querySelector('input');
+  month.value = current?.value || new Date().toISOString().slice(0,7);
+  panel.querySelector('button').textContent = '查看月份';
+  const dates = document.createElement('div');
+  dates.className = 'train-calendar-dates';
+  panel.append(dates);
+  area.replaceChildren(panel);
+
+  async function read(value, after = 0) {
+    const data = await call(projectPath('/release-train-calendar') + '?' + new URLSearchParams({month:value,after}));
+    const [year, number] = value.split('-').map(Number);
+    const days = new Date(Date.UTC(year, number, 0)).getUTCDate();
+    if (!after) {
+      const axis = document.createElement('div');
+      axis.className = 'calendar-axis';
+      axis.setAttribute('aria-hidden','true');
+      for (const day of [1, 15, days]) axis.append(textNode('span', day + ' 日'));
+      dates.style.setProperty('--calendar-days', days);
+      dates.replaceChildren(textNode('h4', `${year} 年 ${number} 月`), axis);
+      if (!data.items.length) dates.append(textNode('p','本月无已预约的生产变更。'));
+    }
+    for (const window of data.items) {
+      const row = actionButton(window.title, () => openTrain(window.train_id));
+      row.className = 'calendar-sprint';
+      row.dataset.windowId = window.window_id;
+      row.dataset.startsAt = window.starts_at;
+      const inclusiveEnd = new Date(Date.parse(window.ends_at.slice(0,19).replace(' ','T') + 'Z') - 1).toISOString();
+      const start = window.starts_at.startsWith(value) ? Number(window.starts_at.slice(8,10)) : 1;
+      const end = inclusiveEnd.startsWith(value) ? Number(inclusiveEnd.slice(8,10)) : days;
+      const track = document.createElement('span');
+      track.className = 'calendar-track';
+      track.setAttribute('aria-hidden','true');
+      const bar = document.createElement('span');
+      bar.style.gridColumn = `${start} / ${end + 1}`;
+      track.append(bar);
+      row.replaceChildren(textNode('strong',window.title),
+        textNode('span',`${window.environment_name} · 窗口 #${window.window_id} · 清单修订 ${window.train_rev}`),
+        textNode('span',`${trainTime(window.starts_at)} 至 ${trainTime(window.ends_at)}`),track);
+      const later = [...dates.querySelectorAll('[data-starts-at]')].find(item => item.dataset.startsAt > window.starts_at);
+      dates.insertBefore(row, later ?? null);
+    }
+    if (data.next_after !== null) {
+      const more = actionButton('加载更多变更窗口', async () => {
+        await read(value, data.next_after);
+        more.remove();
+      });
+      dates.append(more);
+    }
+  }
+
+  if (wasOpen) {
+    panel.open = true;
+    await read(month.value);
+  }
+  panel.addEventListener('toggle', () => {
+    if (panel.open && !dates.hasChildNodes()) run(() => read(month.value));
+  });
+}
+
 async function trainBoard(selected, selectedService) {
   const base = projectPath('/release-services');
   const [graph, envs, trains, repos, baselines, artifacts] = await Promise.all([
@@ -164,6 +228,7 @@ async function trainBoard(selected, selectedService) {
   $('train-list').replaceChildren(...trains.map(t=>actionButton(t.title+' · '+trainStates[t.state],()=>trainDetail(t.id,byId))));
   $('train-detail').replaceChildren();
   $('train-board').hidden=false;
+  await trainCalendar(id => openCalendarDetail(trainId => trainDetail(trainId,byId), id, 'train-detail'));
   if (selected) await trainDetail(selected,byId);
 }
 
@@ -247,8 +312,28 @@ async function trainDetail(id,services,selectedWave=null) {
       card.append(trainEditor('替换 '+c.code,[['reason','变更原因','text']],f=>act('replace',{service_id:c.service_id,digest:latest.digest,reason:f.get('reason')})));
     readiness.append(card);
   }
-  if(gates.ready && canRegisterTargets() && t.state==='frozen') readiness.append(trainEditor('预约生产窗口',
-    [['start','开始（UTC）','datetime-local'],['end','结束（UTC）','datetime-local']],f=>act('window',{starts_at:f.get('start')+':00Z',ends_at:f.get('end')+':00Z'})));
+  if (gates.ready && canRegisterTargets() && t.state==='frozen') {
+    const conflict = document.createElement('div');
+    conflict.setAttribute('role','alert');
+    const editor = trainEditor('预约生产窗口',
+      [['start','开始（UTC）','datetime-local'],['end','结束（UTC）','datetime-local']], async f => {
+        conflict.replaceChildren();
+        try {
+          await act('window',{starts_at:f.get('start')+':00Z',ends_at:f.get('end')+':00Z'});
+        } catch (error) {
+          const existing = error.details;
+          if (!existing?.window_id || !existing.starts_at || !existing.environment_name) throw error;
+          const alert = document.createElement('article');
+          alert.className = 'calendar-conflict';
+          alert.append(textNode('h4',`${existing.environment_name} · 预约冲突`),
+            textNode('p',`窗口 #${existing.window_id} · 列车 #${existing.train_id}`),
+            textNode('p',`${trainTime(existing.starts_at)} 至 ${trainTime(existing.ends_at)}`));
+          conflict.append(alert);
+        }
+      });
+    editor.querySelector('form').append(conflict);
+    readiness.append(editor);
+  }
   await trainWaveBoard(waves,path,t,gates,services,selectedWave,wave=>trainDetail(id,services,wave));
 }
 
@@ -300,7 +385,7 @@ async function trainWaveBoard(detail,path,t,gates,services,currentWave,refresh) 
   wavePicker.setAttribute('role','group');
   wavePicker.setAttribute('aria-label','选择生产波次');
   detail.append(textNode('h4','生产波次'));
-  if (board.window) detail.append(textNode('p',`生产窗口 ${trainTime(board.window.starts_at)} 至 ${trainTime(board.window.ends_at)}`));
+  if (board.window) detail.append(textNode('p',`生产窗口 #${board.window.window_id} · ${trainTime(board.window.starts_at)} 至 ${trainTime(board.window.ends_at)}`));
   detail.append(wavePicker,waveList);
   const serviceName=id=>services.get(id)?.name ?? '服务 #'+id;
   const plan=board.plan;

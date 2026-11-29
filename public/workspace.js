@@ -832,7 +832,7 @@ function readRepositoryEvents(id) {
 
 function resetDeliveryViews() {
   $('train-board').hidden = true;
-  for (const id of ['train-services','train-environments','train-editors','train-list','train-detail']) $(id).replaceChildren();
+  for (const id of ['train-services','train-environments','train-calendar','train-editors','train-list','train-detail']) $(id).replaceChildren();
   state.scope = state.baseline = state.change = state.work = state.sprint = state.repository = null;
   renderBaselineDifferences();
   resetProposal();

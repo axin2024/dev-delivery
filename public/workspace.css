@@ -79,6 +79,8 @@ fieldset { display: grid; gap: .7rem; margin: .7rem 0; border: 1px solid #cdd9e2
 .service-relation { font-size: .9rem; font-weight: 700; }
 .service-dependency[data-service-relation="selected"] { border-color: #28568b; background: #eef5fc; }
 .service-dependency:is([data-service-relation="direct"], [data-service-relation="indirect"]) { border-color: #367568; background: #edf7f3; }
+.train-calendar-dates { display: grid; gap: .45rem; margin-block-start: .75rem; }
+.train-calendar-dates h4 { margin: 0; }
 .train-readiness, .train-wave-board { margin-block: 1rem; }
 .train-readiness h4, .train-wave-board h4 { margin: .8rem 0 .35rem; }
 .train-readiness h5, .train-wave-board h5 { margin: .35rem 0; font-size: .95rem; }

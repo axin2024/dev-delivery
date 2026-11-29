@@ -121,6 +121,9 @@ final class Http
                     ['PUT','owner'], ['PUT','connector'] => [200,$access->configure($actor,(int)$m[1],(int)$m[2],$m[3],$input)],
                     default => throw new Problem(405,'method_not_allowed'),
                 };
+            } elseif ($method === 'GET' && preg_match('~\A/api/projects/([1-9][0-9]{0,17})/release-train-calendar\z~',$path,$m)) {
+                $status = 200;
+                $result = (new TrainReadiness($store,$projects,$audit))->calendar($actor,(int)$m[1],$_GET['month'] ?? null,$this->cursor());
             } elseif (preg_match('~\A/api/projects/([1-9][0-9]{0,17})/release-trains(?:/([1-9][0-9]{0,17})(?:/(freeze|replace|gates|rehearse|approve|window|manifests/([1-9][0-9]{0,8})))?)?\z~',$path,$m)) {
                 $trains=new ReleaseTrains($store,$projects,$audit);
                 $readiness=new TrainReadiness($store,$projects,$audit);

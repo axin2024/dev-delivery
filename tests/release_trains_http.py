@@ -60,7 +60,7 @@ def run(origin, peer):
         assert [p["service_id"] for p in manifest["components"]]==[ids[2],*ids[:2]]
         assert len({p["repository_id"] for p in manifest["components"]})==len({p["commit_sha"] for p in manifest["components"]})==3
         paths.append((train,manifest,raw))
-    window={"revision":1,"starts_at":instant(-1),"ends_at":instant(30)}
+    window={"revision":1,"starts_at":instant(-1)[:16]+":00Z","ends_at":instant(30)[:16]+":00Z"}
     expiry=instant(90)
     for train,manifest,_ in paths:
         assert release.call(train+"/window","POST",window,409)["error"]=="production_approval_required"
@@ -90,11 +90,37 @@ def run(origin, peer):
         results=list(workers.map(reserve,zip([release,second],paths)))
     assert sum("window_id" in r for r in results)==1
     winner=0 if "window_id" in results[0] else 1
-    assert results[1-winner]["details"]["window_id"]==results[winner]["window_id"]
+    collision = results[1-winner]["details"]
+    assert collision["window_id"] == results[winner]["window_id"] and collision["environment_id"] == stages["production"]
+    assert collision["starts_at"][:19].replace(" ", "T") + "Z" == window["starts_at"]
+    assert collision["ends_at"][:19].replace(" ", "T") + "Z" == window["ends_at"]
     train,manifest,old=paths[winner]
     assert release.call(train+"/window","POST",window,201)==results[winner]
     loser=paths[1-winner][0]
-    assert release.call(loser+"/window","POST",dict(window,starts_at=window["ends_at"],ends_at=instant(45)),201)["state"]=="scheduled"
+    calendar = base + "/release-train-calendar"
+    if os.getenv("DELIVERY_VERIFY_BROWSER"):
+        verify_train_calendar(release, tenant, secret, train, loser, window, collision)
+    adjacent = release.call(loser+"/window","POST",dict(window,starts_at=window["ends_at"],ends_at=instant(45)),201)
+    assert adjacent["state"] == "scheduled"
+    assert collision["window_id"] in {row["window_id"] for row in release.call(calendar + "?month=" + window["starts_at"][:7])["items"]}
+    assert adjacent["window_id"] in {row["window_id"] for row in release.call(calendar + "?month=" + window["ends_at"][:7])["items"]}
+    assert release.call(calendar + "?month=2026-13",status=422)["details"]["field"] == "month"
+
+    # Put an independent schema release across a future UTC month boundary.
+    current_time = datetime.now(timezone.utc)
+    edge = (current_time.replace(day=1, hour=0, minute=0, second=0, microsecond=0) + timedelta(days=64)).replace(day=1)
+    edge_start, edge_end = edge - timedelta(minutes=15), edge + timedelta(minutes=15)
+    utc = lambda date: date.strftime("%Y-%m-%dT%H:%M:%SZ")
+    across = release.call(path, "POST", dict(create, code="calendar-edge", title="Calendar edge", service_ids=[ids[2]]), 201)
+    across_url = path + "/" + str(across["id"])
+    release.call(across_url + "/freeze", "POST", {"revision": 0}, 201)
+    tester.call(across_url + "/rehearse", "POST", {"revision": 1, "service_id": ids[2], "node": "stage-1"})
+    tester.call(across_url + "/approve", "POST", dict(service_id=ids[2], digest=manifest["components"][0]["digest"],
+        staging_rev=2, production_rev=2, revision=1, expires_at=utc(edge_end + timedelta(minutes=15))), 201)
+    across_booked = release.call(across_url + "/window", "POST", {"revision": 1, "starts_at": utc(edge_start), "ends_at": utc(edge_end)}, 201)
+    for month in (utc(edge_start)[:7], utc(edge_end)[:7]):
+        booked = next(row for row in release.call(calendar + "?month=" + month)["items"] if row["window_id"] == across_booked["window_id"])
+        assert booked["train_rev"] == 1 and booked["environment_id"] == stages["production"]
 
     def replace_bundle(number,requires):
         previous=product.call(f"{base}/repositories/{repos[0]}")["items"][0]
@@ -114,6 +140,7 @@ def run(origin, peer):
         return release.call(train+"/replace","POST",dict(revision=number-1,service_id=ids[0],digest=digest,reason="Billing compatibility correction"),201)
     replacement=replace_bundle(2,["unknown_field"])
     assert replacement["train_rev"]==2
+    assert collision["window_id"] not in {row["window_id"] for row in release.call(calendar + "?month=" + window["starts_at"][:7])["items"]}
     gates=engineer.call(train+"/gates")
     assert [c["service_id"] for c in gates["components"] if c["approval"] is None]==[ids[0]]
     assert content(engineer,train+"/manifests/1",filename=f"release-train-{manifest['train_id']}-r1.json")==old
@@ -135,6 +162,57 @@ def run(origin, peer):
     assert pilot("drain")["state"]=="draining"
     assert release.call(path,"POST",dict(create,code="post-drain"),409)["error"]=="train_pilot_not_accepting"
     assert isinstance(pilot("pending")["items"],list)
+
+
+def verify_train_calendar(release, tenant, secret, booked, conflicting, window, collision):
+    from playwright.sync_api import expect, sync_playwright
+
+    evidence = Path(os.environ["DELIVERY_TRAIN_ADAPTER_DATA"]).parent
+    booked_title = release.call(booked)["title"]
+    conflicting_title = release.call(conflicting)["title"]
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        for width in (1440, 390):
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.goto(release.origin)
+            form = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", "release_manager@example.test"), ("密码", secret)):
+                form.get_by_label(label).fill(value)
+            form.get_by_role("button", name="登录").press("Enter")
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="dispatch", exact=False).press("Enter")
+            page.get_by_role("button", name="打开发布看板").press("Enter")
+            calendar = page.locator("#train-calendar")
+            calendar.locator("summary").press("Enter")
+            month = calendar.get_by_label("日历月份（UTC）")
+            month.fill(window["starts_at"][:7])
+            calendar.get_by_role("button", name="查看月份", exact=True).press("Enter")
+            booked_row = calendar.locator(f"[data-window-id='{collision['window_id']}']")
+            expect(booked_row).to_contain_text(booked_title)
+            expect(booked_row).to_contain_text(collision["environment_name"])
+            expect(booked_row).to_contain_text("清单修订 1")
+            booked_row.scroll_into_view_if_needed()
+            page.screenshot(path=evidence / f"window-calendar-{width}.png")
+            booked_row.press("Enter")
+            detail = page.locator("#train-detail")
+            expect(detail.get_by_role("heading", name=booked_title, exact=False)).to_be_focused()
+            expect(detail).to_contain_text(f"生产窗口 #{collision['window_id']}")
+            page.locator("#train-list").get_by_role("button", name=conflicting_title, exact=False).press("Enter")
+            editor = detail.locator("details").filter(has_text="预约生产窗口")
+            editor.locator("summary").press("Enter")
+            for key, label in (("starts_at", "开始（UTC）"), ("ends_at", "结束（UTC）")):
+                editor.get_by_label(label).fill(window[key][:16])
+            with page.expect_response(lambda response: response.url.endswith(conflicting + "/window") and response.request.method == "POST") as failed:
+                editor.get_by_role("button", name="预约生产窗口", exact=True).press("Enter")
+            assert failed.value.status == 409 and failed.value.json()["details"] == collision
+            alert = editor.get_by_role("alert")
+            for expected in (collision["environment_name"], collision["starts_at"][:19], collision["ends_at"][:19], f"窗口 #{collision['window_id']}"):
+                expect(alert).to_contain_text(expected)
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            alert.scroll_into_view_if_needed()
+            page.screenshot(path=evidence / f"window-conflict-{width}.png")
+            page.close()
+        browser.close()
+    print("Train calendar passed: keyboard opens the exact reservation, overlapping form shows UTC range and environment on desktop and mobile.")
 
 
 def verify_two_service_blocker(release, tester, path, baseline, stages, upstream, downstream, tenant, secret):

@@ -175,11 +175,25 @@ final readonly class TrainReadiness
         });
     }
 
+    public function calendar(Actor $actor, int $project, mixed $month, int $after): array
+    {
+        $this->projects->view($actor, $project);
+        $first = Input::date(['month' => is_string($month) ? $month . '-01' : null], 'month');
+        $last = (new DateTimeImmutable($first, new DateTimeZone('UTC')))->format('Y-m-t') . ' 23:59:59.999999';
+        $rows = $this->store->all('SELECT w.id AS window_id,w.train_id,w.revision AS train_rev,w.starts_at,w.ends_at,
+            w.environment_id,e.name AS environment_name,t.title
+            FROM train_windows w JOIN release_trains t ON t.tenant_id=w.tenant_id AND t.project_id=w.project_id AND t.id=w.train_id
+            JOIN environments e ON e.tenant_id=w.tenant_id AND e.project_id=w.project_id AND e.id=w.environment_id
+            WHERE w.tenant_id=? AND w.project_id=? AND w.released_at IS NULL AND w.starts_at<=? AND w.ends_at>? AND w.id>?
+            ORDER BY w.id LIMIT 51', [$actor->tenantId,$project,$last,$first,$after]);
+        return ['items'=>array_slice($rows,0,50),'next_after'=>count($rows)>50?$rows[49]['window_id']:null];
+    }
+
     public function book(Actor $actor,int $project,int $id,array $body): array
     {
         return $this->store->transaction(function () use ($actor,$project,$id,$body) {
             $this->projects->lockForRelease($actor,$project);
-            [$t]=$this->context($actor,$project,$id,Input::integer($body,'revision',1));
+            [$t,,,$production]=$this->context($actor,$project,$id,Input::integer($body,'revision',1));
             $start=self::instant($body,'starts_at');
             $end=self::instant($body,'ends_at');
             if ($start>=$end || $end<=gmdate('Y-m-d H:i:s')) {
@@ -189,7 +203,10 @@ final readonly class TrainReadiness
             $existing=$this->store->one('SELECT id,train_id,starts_at,ends_at FROM train_windows WHERE tenant_id=? AND project_id=? AND environment_id=?
                 AND released_at IS NULL AND starts_at<? AND ends_at>? ORDER BY id LIMIT 1',[...$scope,$t['production_id'],$end,$start]);
             if ($existing && $existing['train_id']!==$id) {
-                throw new Problem(409,'exclusive_window_conflict',['window_id'=>$existing['id'],'train_id'=>$existing['train_id']]);
+                throw new Problem(409,'exclusive_window_conflict',[
+                    'window_id'=>$existing['id'], 'train_id'=>$existing['train_id'], 'starts_at'=>$existing['starts_at'],
+                    'ends_at'=>$existing['ends_at'], 'environment_id'=>$production['environment_id'], 'environment_name'=>$production['name'],
+                ]);
             }
             $gates=$this->gates($actor,$project,$id,$end);
             if (!$gates['ready']) {

@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
+from pathlib import Path
 
 from release_candidates_http import content
 
@@ -105,10 +107,64 @@ def verify_operations(base, baseline, milestone, deployment, owner, business, fi
     blob = content(recipient, one_external + "/content", filename=f"review-package-{one['id']}.json")
     assert hashlib.sha256(blob).hexdigest() == external["digest"] and json.loads(blob) == one["content"]
     assert owner.call(grants)["items"][0]["active"]
-    assert owner.call(grant + "/revoke", "POST")["revoked_at"]
+    def revoke():
+        assert owner.call(grant + "/revoke", "POST")["revoked_at"]
+    if os.getenv("DELIVERY_REVIEW_BROWSER_EVIDENCE"):
+        verify_review_link(recipient.origin, one, two, external, fixture["review_login"], revoke)
+    else:
+        revoke()
     assert recipient.call(one_external + "/content", status=404)["error"] == "review_package_not_found"
     assert recipient.call(reviewer_path)["items"] == []
     assert not owner.call(grants)["items"][0]["active"]
     assert [item["action"] for item in owner.call(f"{packages}/{one['id']}/timeline")["items"]] == [
         "review_package_created", "review_grant_saved", "review_grant_revoked"]
     print("AC-16 passed: per-package access, exported fields, tenant isolation, and revocation.")
+
+
+def verify_review_link(origin, allowed, unrelated, external, credentials, revoke):
+    from playwright.sync_api import sync_playwright, expect
+
+    evidence = Path(os.environ["DELIVERY_REVIEW_BROWSER_EVIDENCE"])
+    destination = f"{origin}/?review-package={allowed['id']}"
+    tenant, email, password = credentials
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        pages = []
+        for width in (1440, 390):
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            pages.append(page)
+            seen = []
+            page.on("request", lambda request, calls=seen: calls.append(request.url))
+            page.goto(destination)
+            expect(page.get_by_role("heading", name="登录研发交付工作台")).to_be_visible()
+            expect(page.get_by_text(allowed["title"], exact=True)).to_have_count(0)
+            form = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", email), ("密码", password)):
+                form.get_by_label(label).fill(value)
+            form.get_by_role("button", name="登录").click()
+            expect(page.get_by_role("heading", name=allowed["title"])).to_be_visible()
+            detail = page.locator("#external-package-detail")
+            expect(detail.locator("article")).to_have_count(1)
+            expect(detail).to_contain_text(external["content"]["criteria"][0]["statement"])
+            expect(page.get_by_text(unrelated["title"], exact=False)).to_have_count(0)
+            expect(page.get_by_text("Include header", exact=False)).to_have_count(0)
+            expect(page.get_by_text("Publish dispatch data", exact=False)).to_have_count(0)
+            expect(page.get_by_role("navigation", name="项目")).to_have_count(0)
+            assert not any("/api/projects" in url for url in seen), seen
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            with page.expect_download() as response:
+                page.get_by_role("link", name="下载交付包 JSON").click()
+            assert hashlib.sha256(Path(response.value.path()).read_bytes()).hexdigest() == external["digest"]
+            page.screenshot(path=evidence / f"external-review-{width}.png")
+
+            page.goto(f"{origin}/?review-package={unrelated['id']}")
+            expect(page.get_by_role("status")).to_have_text("找不到已授权的交付包。")
+            expect(page.get_by_text(unrelated["title"], exact=False)).to_have_count(0)
+
+        revoke()
+        for page in pages:
+            page.goto(destination)
+            expect(page.get_by_role("status")).to_have_text("找不到已授权的交付包。")
+            expect(page.get_by_text(allowed["title"], exact=True)).to_have_count(0)
+            expect(page.get_by_role("link", name="下载交付包 JSON")).to_have_count(0)
+        print("v3 review link: both viewports matched the allowed artifact digest, denied unrelated packages and denied the old link after revocation.")

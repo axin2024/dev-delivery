@@ -697,8 +697,11 @@ async function showSession() {
   }
   resetDeliveryViews();
   const external = state.actor?.roles.includes('external_reviewer');
-  $('workspace').hidden = !state.actor || external;
-  $('external-workspace').hidden = !external;
+  const sharedPackage = new URLSearchParams(location.search).get('review-package');
+  const directReview = sharedPackage !== null;
+  $('workspace').hidden = !state.actor || external || directReview;
+  $('external-workspace').hidden = !state.actor || (!external && !directReview);
+  $('external-package-title').textContent = directReview ? '外部验收' : '外部验收交付包';
   $('authentication').hidden = Boolean(state.actor);
   $('logout').hidden = !state.actor;
   $('identity').textContent = state.actor?.name || '';
@@ -706,6 +709,13 @@ async function showSession() {
   state.project = null;
   state.scope = null;
   if (!state.actor) return;
+  if (directReview) {
+    if (!external || !/^[1-9][0-9]{0,17}$/.test(sharedPackage)) {
+      throw new Error(errors.review_package_not_found);
+    }
+    await viewExternalPackage(sharedPackage);
+    return;
+  }
   if (external) {
     await readExternalPackages();
     return;

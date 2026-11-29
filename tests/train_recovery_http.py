@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
+from pathlib import Path
 import secrets
 import subprocess
 import time
@@ -17,7 +18,7 @@ def node_call(action,payload):
         return json.load(response)
 
 
-def verify(product,release,tester,tester_id,base,stage,baseline,service,digest,incompatible):
+def verify(product,release,tester,tester_id,base,stage,baseline,service,digest,incompatible, *, browser_access=None):
     from release_trains_http import instant
     code="forward-fix" if incompatible else "scoped-restore"
     env=release.call(base+"/environments","POST",dict(code=code,name=code,stage="production"),201)["id"]
@@ -45,9 +46,12 @@ def verify(product,release,tester,tester_id,base,stage,baseline,service,digest,i
     approval=release.call(train+"/window","POST",dict(revision=1,starts_at=instant(-1),ends_at=instant(20)),201)
     board=release.call(train+"/wave-plan","POST",dict(revision=1,min_requests=10,max_error_bps=200,interval_seconds=300,
         waves=[dict(percent=p,regions=["lab"]) for p in (10,40,50)]),201)
-    for wave in board["waves"][:2]:
+    for index, wave in enumerate(board["waves"][:2]):
         url=f"{train}/waves/{wave['wave_id']}"
         observed=tester.call(url+"/observations","POST",{},201)
+        if index == 0 and browser_access:
+            assert observed["decision"] == "await_samples"
+            recovery_browser(tester.origin, code, browser_access, observation=observed)
         anchor=datetime.fromisoformat(observed["anchor_at"]).replace(tzinfo=timezone.utc,microsecond=0)
         for delta in (-1,1):
             when=anchor+timedelta(seconds=delta)
@@ -86,5 +90,42 @@ def verify(product,release,tester,tester_id,base,stage,baseline,service,digest,i
         assert all(item["receipt"] is None for item in current["items"])
     else:
         assert current["recovery"]["state"]=="done" and all(i["receipt"]["verified_digest"]==old[i["node"]] for i in current["items"])
+        if browser_access:
+            recovery_browser(tester.origin, code, browser_access, restored=current)
     print("A12 passed: incompatible archived release blocked all restores and created a forward repair ticket." if incompatible else
           "A11 passed: failing second wave changed five nodes; all five previous digests restored and independently read, remaining five untouched.")
+
+
+def recovery_browser(origin, code, credentials, *, observation=None, restored=None):
+    from playwright.sync_api import sync_playwright, expect
+
+    tenant, secret = credentials
+    evidence = Path(os.environ["DELIVERY_TRAIN_ADAPTER_DATA"]).parent
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        for width in (1440, 390):
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.goto(origin)
+            form = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", "tester@example.test"), ("密码", secret)):
+                form.get_by_label(label).fill(value)
+            form.get_by_role("button", name="登录").press("Enter")
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="dispatch", exact=False).press("Enter")
+            page.get_by_role("button", name="打开发布看板").press("Enter")
+            page.locator("#train-list").get_by_role("button", name=code, exact=False).press("Enter")
+            board = page.locator(".train-wave-board")
+            if observation:
+                target = board.locator(".train-observation").filter(has_text=f"观测 #{observation['observation_id']}")
+                target.locator("summary").press("Enter")
+                expect(target.get_by_text("缺少样本", exact=True)).to_have_count(2)
+                expect(target.get_by_text("观测窗口内暂无样本", exact=True)).to_be_visible()
+                target.screenshot(path=evidence / f"recovery-missing-{width}.png")
+            else:
+                expect(board.get_by_role("heading", name=f"恢复 #{restored['recovery']['recovery_id']} · 恢复完成")).to_be_visible()
+                for item in restored["items"]:
+                    target = board.locator(":scope > article").filter(has=page.get_by_role("heading", name=f"{item['node']} / schema"))
+                    expect(target.locator(".train-digest").filter(has_text="实际恢复回读")).to_contain_text(item["receipt"]["verified_digest"])
+                board.locator(":scope > article").first.screenshot(path=evidence / f"recovery-readback-{width}.png")
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            page.close()
+        browser.close()

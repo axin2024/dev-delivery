@@ -242,7 +242,8 @@ def run(origin, peer, after_review=None):
                      approval_delegate=delegate, approval_delegate_id=delegate_id, approval_grantor_id=owner_id,
                      failed_id=fail["id"], retest_id=retest["id"], commit_sha=second_commit, requirement_id=req["id"],
                      reviewer=reviewer, reviewer_id=reviewer_id, other_reviewer=other_reviewer, other_reviewer_id=other_reviewer_id,
-                     external_other_tenant=other_tenant_reviewer, engineer=engineer, next_engineer=next_engineer, next_engineer_id=next_engineer_id)
+                     external_other_tenant=other_tenant_reviewer, engineer=engineer, next_engineer=next_engineer, next_engineer_id=next_engineer_id,
+                     review_login=(tenant, "external_reviewer@example.test", password))
         after_review(base, baseline, [p1, p2], development, staging, release, release_peer, owner, business, tester, outside,
                      event, first_commit, fork[0], trace)
     criterion = baseline["criteria"][0]

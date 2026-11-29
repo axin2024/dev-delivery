@@ -119,6 +119,12 @@ function readPackages() {
   return readPage('/review-packages', 'review-packages', row => actionButton(row.title + ' · #' + row.id, () => viewPackage(row.id)));
 }
 
+function reviewPackageLink(id, label) {
+  const link = textNode('a', label);
+  link.href = '/?review-package=' + id;
+  return link;
+}
+
 function renderPackageContent(content, target) {
   const release = content.release;
   target.append(textNode('p', release.code + ' v' + release.version + ' · 上线 ' + content.released_at + ' UTC'));
@@ -136,7 +142,7 @@ async function viewPackage(id) {
   operation.package = row;
   const target = $('review-package-detail');
   target.replaceChildren(textNode('h3', row.title + ' · #' + id), textNode('code', row.digest),
-    timelineControl('/review-packages/' + id + '/timeline'));
+    reviewPackageLink(id, '打开外部验收链接'), timelineControl('/review-packages/' + id + '/timeline'));
   renderPackageContent(row.content, target);
   $('grant-review-package').hidden = !canPlan();
   $('grant-review-package').reset();
@@ -185,8 +191,8 @@ function prepareReviewPackage(report) {
 }
 
 function readExternalPackages() {
-  return readPagedCollection('/api/review-packages', 'external-packages', row => actionButton(row.title + ' · 授权至 ' + row.expires_on,
-    () => viewExternalPackage(row.id)));
+  return readPagedCollection('/api/review-packages', 'external-packages', row =>
+    reviewPackageLink(row.id, row.title + ' · 授权至 ' + row.expires_on));
 }
 
 async function viewExternalPackage(id) {

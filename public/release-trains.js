@@ -1,6 +1,27 @@
 'use strict';
 
 const trainStates = {draft:'草案', frozen:'已封板', scheduled:'已预约', running:'执行中', paused:'已暂停', completed:'完成', recovered:'已恢复'};
+const waveStates = {waiting:'待放量', accepted:'已受理', running:'执行中', done:'完成', failed:'失败', recovered:'已恢复'};
+const targetStates = {queued:'待执行', working:'执行中', done:'已回读', unknown:'结果未知', failed:'失败'};
+
+function trainTime(value) {
+  return value ? value.slice(0,19) + ' UTC' : '暂无';
+}
+
+function trainDigest(label,value) {
+  const line=document.createElement('p');
+  line.className='train-digest';
+  line.append(textNode('span',label),textNode('code',value ?? '未安装'));
+  if (value && navigator.clipboard) line.append(actionButton('复制摘要',async()=>{
+    await navigator.clipboard.writeText(value);
+    const status=line.querySelector('[role=status]');
+    status.textContent='已复制';
+  }));
+  const status=textNode('span','');
+  status.setAttribute('role','status');
+  line.append(status);
+  return line;
+}
 
 function trainEditor(title, fields, save) {
   const panel = document.createElement('details');
@@ -120,7 +141,7 @@ async function trainBoard(selected) {
   if (selected) await trainDetail(selected,byId);
 }
 
-async function trainDetail(id,services) {
+async function trainDetail(id,services,selectedWave=null) {
   const path=projectPath('/release-trains/'+id);
   const t=await call(path);
   const detail=$('train-detail');
@@ -131,12 +152,33 @@ async function trainDetail(id,services) {
     return;
   }
   const gates=await call(path+'/gates');
+  detail.append(textNode('p','生产环境 '+gates.production.name+' · 环境修订 '+gates.production.environment_rev));
+  const waves=document.createElement('section');
+  waves.className='train-wave-board';
+  detail.append(waves);
   const download=textNode('a','下载修订 '+t.train_rev+' 的制品清单');
   download.href=path+'/manifests/'+t.train_rev;
-  detail.append(download);
+  const readiness=document.createElement('section');
+  readiness.className='train-readiness';
+  readiness.append(textNode('h4','预演与签核'),download);
+  detail.append(readiness);
+  const firstBlock=gates.components.find(c=>!c.ready);
+  if (firstBlock) {
+    const reason=firstBlock.targets.some(target=>target.state==='failed') ? '预演失败'
+      : !firstBlock.passed ? '预演待通过' : !gates.production.enabled ? '生产连接器待授权' : '待运维签核';
+    const link=textNode('a',`${services.get(firstBlock.service_id)?.name ?? firstBlock.code} · ${reason}`);
+    link.href='#train-service-'+firstBlock.service_id;
+    const summary=textNode('p','首个阻断项 ');
+    summary.className='train-blocker';
+    summary.append(link);
+    readiness.append(summary);
+  }
   for(const c of gates.components) {
     const card=document.createElement('article');
-    card.append(textNode('h4',c.code),textNode('code',c.digest),textNode('p',c.approval?'签核 #'+c.approval.id+' · 有效至 '+c.approval.expires_at+' UTC':'待运维签核'));
+    card.id='train-service-'+c.service_id;
+    card.tabIndex=-1;
+    card.append(textNode('h5',services.get(c.service_id)?.name ?? c.code),trainDigest('冻结制品',c.digest),
+      textNode('p',c.approval?'签核 #'+c.approval.id+' · 有效至 '+trainTime(c.approval.expires_at):'待运维签核'));
     for(const n of gates.staging.nodes) {
       const check=c.targets.find(x=>x.target===n.node);
       card.append(textNode('p',n.region+'/'+n.node+' · '+({passed:'探针通过',failed:'探针失败',pending:'等待回执'}[check?.state] || '待预演')));
@@ -150,18 +192,64 @@ async function trainDetail(id,services) {
     const latest=services.get(c.service_id);
     if(canRegisterTargets() && ['frozen','scheduled'].includes(t.state) && latest?.digest && latest.digest!==c.digest)
       card.append(trainEditor('替换 '+c.code,[['reason','变更原因','text']],f=>act('replace',{service_id:c.service_id,digest:latest.digest,reason:f.get('reason')})));
-    detail.append(card);
+    readiness.append(card);
   }
-  if(gates.ready && canRegisterTargets() && t.state==='frozen') detail.append(trainEditor('预约生产窗口',
+  if(gates.ready && canRegisterTargets() && t.state==='frozen') readiness.append(trainEditor('预约生产窗口',
     [['start','开始（UTC）','datetime-local'],['end','结束（UTC）','datetime-local']],f=>act('window',{starts_at:f.get('start')+':00Z',ends_at:f.get('end')+':00Z'})));
-  await trainWaveBoard(detail,path,t,gates,()=>trainDetail(id,services));
+  await trainWaveBoard(waves,path,t,gates,services,selectedWave,wave=>trainDetail(id,services,wave));
 }
 
-async function trainWaveBoard(detail,path,t,gates,refresh) {
+function trainObservation(observation,plan) {
+  const panel=document.createElement('details');
+  const decisions={allow:'可推进',pause:'超出错误率上限',await_samples:'样本不足'};
+  panel.className='train-observation';
+  panel.dataset.decision=observation.decision;
+  panel.append(textNode('summary','观测 #'+observation.observation_id+' · '+decisions[observation.decision]));
+  panel.append(textNode('p',`每侧最少 ${plan.min_requests} 次请求 · 错误率上限 ${plan.max_error_bps/100}%`),
+    textNode('p',observation.last_measured_at ? '最后样本 '+trainTime(observation.last_measured_at) : '观测窗口内暂无样本'),
+    textNode('p','本次判定计算至 '+trainTime(observation.sample_through)));
+  const windows=document.createElement('div');
+  windows.className='train-observation-windows';
+  for (const [label,from,to,samples,requests,errors] of [
+    ['变更前',observation.before_from,observation.anchor_at,observation.before_sample_count,observation.before_requests,observation.before_errors],
+    ['变更后',observation.anchor_at,observation.after_until,observation.after_sample_count,observation.after_requests,observation.after_errors]
+  ]) {
+    const segment=document.createElement('section');
+    segment.className='train-observation-window';
+    segment.dataset.empty=String(samples===0);
+    segment.append(textNode('strong',label),textNode('p',`${trainTime(from)} 至 ${trainTime(to)}`));
+    if (samples===0) segment.append(textNode('p','缺少样本'));
+    else {
+      const volume=document.createElement('meter');
+      volume.max=plan.min_requests;
+      volume.value=Math.min(requests,plan.min_requests);
+      volume.setAttribute('aria-label',label+'最低请求量进度');
+      segment.append(volume,textNode('p',`${samples} 个样本 · ${requests} 次请求 · ${errors} 次错误`));
+    }
+    windows.append(segment);
+  }
+  panel.append(windows);
+  if (observation.waiver_id) panel.append(textNode('p','豁免 #'+observation.waiver_id+' · 有效至 '+trainTime(observation.expires_at)));
+  return panel;
+}
+
+async function trainWaveBoard(detail,path,t,gates,services,currentWave,refresh) {
   const board=await call(path+'/wave-plan');
   const owner=gates.production.owner_id===state.actor.account_id;
   const manager=canRegisterTargets();
-  const post=async (url,body,headers)=>{await call(url,'POST',body,headers);await refresh();};
+  let selected=board.waves.some(wave=>wave.wave_id===currentWave) ? currentWave
+    : (board.waves.find(wave=>!['done','recovered'].includes(wave.state)) ?? board.waves.at(-1))?.wave_id;
+  const post=async (url,body,headers)=>{await call(url,'POST',body,headers);await refresh(selected);};
+  const waveList=document.createElement('div');
+  waveList.className='train-waves';
+  const wavePicker=document.createElement('div');
+  wavePicker.className='train-wave-picker';
+  wavePicker.setAttribute('role','group');
+  wavePicker.setAttribute('aria-label','选择生产波次');
+  detail.append(textNode('h4','生产波次'));
+  if (board.window) detail.append(textNode('p',`生产窗口 ${trainTime(board.window.starts_at)} 至 ${trainTime(board.window.ends_at)}`));
+  detail.append(wavePicker,waveList);
+  const serviceName=id=>services.get(id)?.name ?? '服务 #'+id;
   const plan=board.plan;
   if ((!plan || plan.production_rev!==board.environment_rev) && manager && ['frozen','scheduled'].includes(t.state)) {
     detail.append(trainEditor('编排生产波次',[['waves','每行填写百分比和区域，如 10 cn eu','textarea'],
@@ -190,8 +278,13 @@ async function trainWaveBoard(detail,path,t,gates,refresh) {
       const names={inspecting:'兼容性核验中',ready:'兼容性核验通过',restoring:'恢复中',repair:'需要前向修复',done:'恢复完成'};
       detail.append(textNode('h4','恢复 #'+rec.recovery_id+' · '+names[rec.state]),textNode('p',rec.reason));
       for(const item of recovery.items) {
-        detail.append(textNode('p',item.node+' / 服务 #'+item.service_id+' · 原版本 '+(item.previous_digest || '未安装')+
-          (item.verified_at?' · 已回读 '+(item.receipt.verified_digest || '未安装'):' · 待恢复')));
+        const target=document.createElement('article');
+        target.append(textNode('h5',item.node+' / '+serviceName(item.service_id)),trainDigest('本次部署版本',item.digest),
+          trainDigest('恢复目标',item.previous_digest));
+        if (item.inspection) target.append(trainDigest('兼容性检查时在线版本',item.inspection.actual_digest));
+        if (item.verified_at) target.append(trainDigest('实际恢复回读',item.receipt.verified_digest),textNode('p',trainTime(item.verified_at)));
+        else target.append(textNode('p','待恢复'));
+        detail.append(target);
       }
       if(recovery.repair) detail.append(textNode('p','前向修复单 #'+recovery.repair.id),textNode('code',JSON.stringify(recovery.repair.evidence)));
       if(owner && ['inspecting','ready','restoring'].includes(rec.state)) {
@@ -202,29 +295,52 @@ async function trainWaveBoard(detail,path,t,gates,refresh) {
       }
     }
   }
-  if(!plan) return;
-  detail.append(textNode('h4','生产波次'),textNode('p','每侧最少 '+plan.min_requests+' 次请求 · 错误率上限 '+plan.max_error_bps/100+'% · 观测窗口 '+plan.interval_seconds+' 秒'));
+  if(!plan) {
+    waveList.append(textNode('p','尚未编排生产波次。'));
+    return;
+  }
   for(const wave of board.waves) {
-    const card=document.createElement('article');
+    const card=document.createElement('details');
+    card.className='train-wave';
+    card.name='production-waves';
+    card.open=wave.wave_id===selected;
+    card.dataset.state=wave.state;
+    card.id='train-wave-'+wave.wave_id;
     const wavePath=path+'/waves/'+wave.wave_id;
-    const statuses={waiting:'待放量',accepted:'已受理',running:'执行中',done:'完成',failed:'失败',recovered:'已恢复'};
-    card.append(textNode('h4','第 '+wave.sequence_no+' 波 · '+(statuses[wave.state] || wave.state)),textNode('p','固定目标 '+wave.targets.join('、')));
-    const obs=wave.observation;
-    if(obs) {
-      const decisions={allow:'可推进',pause:'超出错误率上限',await_samples:'样本不足'};
-      card.append(textNode('p','观测 #'+obs.observation_id+' · '+decisions[obs.decision]+' · 变更前错误 '+obs.before_errors+'/'+obs.before_requests
-        +' · 变更后错误 '+obs.after_errors+'/'+obs.after_requests));
-      if(obs.waiver_id) card.append(textNode('p','豁免 #'+obs.waiver_id+' 有效至 '+obs.expires_at+' UTC'));
+    const waveTitle='第 '+wave.sequence_no+' 波 · '+(waveStates[wave.state] ?? wave.state);
+    const title=textNode('summary',waveTitle);
+    const select=textNode('button',waveTitle);
+    select.type='button';
+    select.dataset.waveId=String(wave.wave_id);
+    select.setAttribute('aria-pressed',String(card.open));
+    select.setAttribute('aria-controls',card.id);
+    select.addEventListener('click',()=> { card.open=true; });
+    card.addEventListener('toggle',()=>{
+      if (!card.open || !card.isConnected) return;
+      selected=wave.wave_id;
+      for (const button of wavePicker.children) button.setAttribute('aria-pressed',String(button.dataset.waveId===String(selected)));
+    });
+    wavePicker.append(select);
+    card.append(title,textNode('p','固定目标 '+wave.targets.join('、')));
+    if (wave.progress) {
+      const {completed,total,unknown,first_pending:pending}=wave.progress;
+      card.append(textNode('p',`已回读 ${completed} / ${total} 项${unknown ? ` · ${unknown} 项结果未知` : ''}`));
+      if (pending) card.append(textNode('p',`${serviceName(pending.service_id)} / ${pending.node} · ${targetStates[pending.state] ?? pending.state}`));
     }
+    const obs=wave.observation;
+    if (obs) card.append(trainObservation(obs,plan));
+    else card.append(textNode('p','待生成观测判定'));
     if(wave.execution_id) {
-      card.append(actionButton('查看节点回执与调用时间线',async()=>{
+      card.append(actionButton(wave.progress?.unknown ? '查询未知结果与节点回执' : '查看节点回执与调用时间线',async()=>{
         const execution=await call(path+'/executions/'+wave.execution_id);
         let report=card.querySelector('.wave-trace');
         if(!report) {report=document.createElement('section');report.className='wave-trace';card.append(report);}
         report.replaceChildren(textNode('p','执行 #'+execution.execution_id+' · Trace '+execution.trace_id));
         for(const node of execution.targets) {
-          report.append(textNode('p',node.node+' / 服务 #'+node.service_id+' · '+node.state),
-            textNode('p','目标 '+node.digest),textNode('p','实际 '+(node.receipt?.observed_digest || '待回读')));
+          report.append(textNode('p',node.node+' / '+serviceName(node.service_id)+' · '+(targetStates[node.state] ?? node.state)),
+            trainDigest('目标制品',node.digest));
+          if (node.receipt && Object.hasOwn(node.receipt,'observed_digest')) report.append(trainDigest('实际回读',node.receipt.observed_digest));
+          else report.append(textNode('p','待回读'));
           if(owner && ['unknown','done','failed'].includes(node.state)) report.append(trainEditor('登记 '+node.node+' 手工接管回执',
             [['reference','外部工单或回执编号','text']],f=>post(path+'/executions/'+wave.execution_id+'/handover',
               {operation:node.operation_key,node:node.node,digest:node.digest,external_receipt:f.get('reference')})));
@@ -245,7 +361,7 @@ async function trainWaveBoard(detail,path,t,gates,refresh) {
           observation_id:obs.observation_id},{'Idempotency-Key':key})));
       }
     }
-    detail.append(card);
+    waveList.append(card);
   }
 }
 

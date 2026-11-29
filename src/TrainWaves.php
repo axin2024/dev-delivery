@@ -118,11 +118,45 @@ final readonly class TrainWaves
             FROM train_waves w LEFT JOIN train_executions e ON e.wave_id=w.id WHERE w.plan_id=? ORDER BY w.sequence_no',[$plan['id']]):[];
         foreach ($waves as &$wave) {
             $wave['targets']=json_decode($wave['targets'],true,flags:JSON_THROW_ON_ERROR);
-            $wave['observation']=$this->store->one('SELECT o.id observation_id,o.before_requests,o.before_errors,o.after_requests,o.after_errors,
-                o.anchor_at,o.sample_through,o.decision,g.id waiver_id,g.expires_at FROM train_observations o
-                LEFT JOIN train_gate_waivers g ON g.observation_id=o.id WHERE o.wave_id=? ORDER BY o.id DESC LIMIT 1',[$wave['wave_id']]);
+            $wave['observation']=$this->observationSummary($wave['wave_id'], $plan['interval_seconds']);
+            $wave['progress']=$wave['execution_id'] ? $this->executionProgress($wave['execution_id']) : null;
         }
         return ['train_rev'=>$t['train_rev'],'state'=>$t['state'],'plan'=>$plan,'environment_rev'=>$env['environment_rev'],'window'=>$window,'waves'=>$waves];
+    }
+
+    private function observationSummary(int $wave, int $interval): ?array
+    {
+        $observation=$this->store->one('SELECT o.id observation_id,o.before_requests,o.before_errors,o.after_requests,o.after_errors,
+            o.anchor_at,o.sample_through,o.last_sample,o.decision,g.id waiver_id,g.expires_at,
+            TIMESTAMPADD(SECOND,?,o.anchor_at) before_from,TIMESTAMPADD(SECOND,?,o.anchor_at) after_until
+            FROM train_observations o LEFT JOIN train_gate_waivers g ON g.observation_id=o.id
+            WHERE o.wave_id=? ORDER BY o.id DESC LIMIT 1',[-$interval,$interval,$wave]);
+        if ($observation === null) return null;
+
+        $coverage=$this->store->one('SELECT MAX(measured_at) last_measured_at,
+            COUNT(CASE WHEN measured_at<? THEN 1 END) before_sample_count,
+            COUNT(CASE WHEN measured_at>=? THEN 1 END) after_sample_count FROM train_samples
+            WHERE wave_id=? AND measured_at>=? AND measured_at<=? AND id<=?',
+            [$observation['anchor_at'],$observation['anchor_at'],$wave,$observation['before_from'],$observation['sample_through'],$observation['last_sample']]);
+        unset($observation['last_sample']);
+        return $observation+$coverage;
+    }
+
+    private function executionProgress(int $execution): array
+    {
+        $targets=$this->store->all('SELECT node,service_id,state FROM train_target_operations WHERE execution_id=? ORDER BY id',[$execution]);
+        $completed=0;
+        $unknown=0;
+        $firstPending=null;
+        foreach ($targets as $target) {
+            if ($target['state']==='done') {
+                $completed++;
+            } else {
+                $firstPending ??= $target;
+            }
+            if ($target['state']==='unknown') $unknown++;
+        }
+        return ['total'=>count($targets),'completed'=>$completed,'unknown'=>$unknown,'first_pending'=>$firstPending];
     }
 
     public function wave(Actor $actor,int $project,int $id,int $wave): array

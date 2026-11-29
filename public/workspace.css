@@ -7,7 +7,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; }
 [hidden] { display: none !important; }
-.topbar { display: flex; align-items: center; gap: 1rem; padding: .9rem max(1rem, calc((100vw - 78rem) / 2)); background: #0e2637; color: white; }
+.topbar { display: flex; align-items: center; gap: 1rem; padding: .9rem max(1rem, calc((100vw - 78rem) / 2)); background: #242d36; color: white; }
 .topbar a { margin-right: auto; color: inherit; font-weight: 700; text-decoration: none; }
 main { max-width: 80rem; padding: 1.5rem 1rem; margin: auto; }
 h1, h2, h3 { line-height: 1.25; margin-top: 0; }
@@ -17,9 +17,10 @@ button, input, select, textarea { font: inherit; }
 button { width: fit-content; padding: .55rem .85rem; border: 0; border-radius: .35rem; color: white; background: #17685c; cursor: pointer; }
 button:hover { background: #0d5147; }
 button:disabled { opacity: .55; cursor: default; }
+:is(button, input, select, textarea, summary, a):focus-visible { outline: 3px solid #28568b; outline-offset: 3px; }
 main[aria-busy="true"] { cursor: progress; }
 main[aria-busy="true"] button { pointer-events: none; }
-input, select, textarea { width: 100%; border: 1px solid #b3c3cf; border-radius: .35rem; padding: .45rem .6rem; background: white; color: inherit; }
+input, select, textarea { width: 100%; min-width: 0; border: 1px solid #b3c3cf; border-radius: .35rem; padding: .45rem .6rem; background: white; color: inherit; }
 textarea { min-height: 4rem; resize: vertical; }
 form { display: grid; gap: .75rem; max-width: 34rem; margin: .8rem 0 0; }
 label { display: grid; gap: .2rem; }
@@ -45,6 +46,34 @@ fieldset { display: grid; gap: .7rem; margin: .7rem 0; border: 1px solid #cdd9e2
 .panel details { margin: .75rem 0; }
 #snapshot-detail article, #repository-detail article { display: grid; gap: .4rem; }
 #repository-detail code, #snapshot-detail code { user-select: all; }
-@media (max-width: 48rem) { #workspace { grid-template-columns: 1fr; } }
+@media (max-width: 48rem) { #workspace { grid-template-columns: minmax(0, 1fr); } }
 .train-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(22rem,100%),1fr)); gap:1.2rem; }
 #train-board article { overflow-wrap:anywhere; }
+#train-detail { min-width: 0; overflow-wrap: anywhere; }
+.train-readiness, .train-wave-board { margin-block: 1rem; }
+.train-readiness h4, .train-wave-board h4 { margin: .8rem 0 .35rem; }
+.train-readiness h5, .train-wave-board h5 { margin: .35rem 0; font-size: .95rem; }
+.train-blocker { border-inline-start: 3px solid #8c5d1d; padding-inline-start: .65rem; }
+.train-digest { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; }
+.train-digest code { min-width: 0; }
+.train-digest button { background: #e8eff8; color: #24466d; padding-block: .3rem; }
+.train-waves { display: grid; gap: .6rem; }
+.train-wave-picker { display: flex; flex-wrap: wrap; gap: .45rem; }
+.train-wave-picker:not(:empty) { margin-block: .7rem; }
+.train-wave-picker button { background: #e8eff8; color: #24466d; }
+.train-wave-picker [aria-pressed="true"] { background: #28568b; color: white; }
+.train-wave, .train-observation { min-width: 0; border: 1px solid #d4dfeb; border-radius: .45rem; padding: .65rem; }
+.train-wave[open] { border-inline-start: 3px solid #28568b; }
+.train-wave[data-state="failed"] { border-inline-start-color: #8c3236; }
+.train-observation h5, .train-observation p { margin: .4rem 0; }
+.train-observation[data-decision="await_samples"], .train-observation[data-decision="pause"] { background: #fffbf2; border-color: #d7c29a; }
+.train-observation-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem),1fr)); gap: .5rem; }
+.train-observation-window { border: 1px solid #d4dfeb; border-radius: .25rem; padding: .65rem; background: #fff; }
+.train-observation-window[data-empty="true"] { border-style: dashed; }
+.train-observation-window meter { width: 100%; accent-color: #28568b; }
+@media (min-width: 49rem) {
+  .train-wave:not([open]), .train-wave > summary { display: none; }
+}
+@media (max-width: 48.999rem) {
+  .train-wave-picker { display: none; }
+}

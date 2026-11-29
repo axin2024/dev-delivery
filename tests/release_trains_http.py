@@ -122,16 +122,74 @@ def run(origin, peer):
     assert r["state"]=="failed" and r["receipt"]["probe"]["missing"]==["unknown_field"]
     assert release.call(train+"/window","POST",dict(window,revision=2),409)["error"]=="production_approval_required"
     print("A3-A6 passed: immutable three-repository download, one winner across two HTTP servers, adjacent window, actual migration and failed health probe, scoped approval invalidation.")
+    if os.getenv("DELIVERY_VERIFY_BROWSER"):
+        verify_two_service_blocker(release,tester,path,baseline["id"],stages,ids[2],ids[0],tenant,secret)
     rollout(release,tester,path,baseline["id"],stages,ids[2],manifest["components"][0]["digest"],tenant,secret)
     from train_recovery_http import verify
     for incompatible in (False,True):
-        verify(product,release,tester,tester_id,base,stages["staging"],baseline["id"],ids[2],manifest["components"][0]["digest"],incompatible)
+        verify(product,release,tester,tester_id,base,stages["staging"],baseline["id"],ids[2],manifest["components"][0]["digest"],
+               incompatible, browser_access=(tenant, secret) if os.getenv("DELIVERY_VERIFY_BROWSER") and not incompatible else None)
     if os.getenv("DELIVERY_VERIFY_TRAIN_CAPACITY"):
         from train_capacity_http import measure
         measure(product,engineer,release,tester,tester_id,base,baseline["id"],stages)
     assert pilot("drain")["state"]=="draining"
     assert release.call(path,"POST",dict(create,code="post-drain"),409)["error"]=="train_pilot_not_accepting"
     assert isinstance(pilot("pending")["items"],list)
+
+
+def verify_two_service_blocker(release, tester, path, baseline, stages, upstream, downstream, tenant, secret):
+    from playwright.sync_api import sync_playwright, expect
+
+    title = "Two-service evidence"
+    created = release.call(path, "POST", dict(code="two-service", title=title, baseline_id=baseline,
+        service_ids=[downstream, upstream], staging_id=stages["staging"], production_id=stages["production"]), 201)
+    train = f"{path}/{created['id']}"
+    release.call(train + "/freeze", "POST", {"revision": 0}, 201)
+    rehearse = train + "/rehearse"
+    poll = dict(revision=1, node="stage-1", service_id=downstream)
+    assert tester.call(rehearse, "POST", poll, 409)["error"] == "upstream_rehearsal_required"
+    passed = tester.call(rehearse, "POST", dict(poll, service_id=upstream))
+    assert passed["state"] == "passed"
+    approval = tester.call(train + "/approve", "POST", dict(service_id=upstream, digest=passed["receipt"]["digest"],
+        revision=1, staging_rev=2, production_rev=2, expires_at=instant(45)), 201)
+    blocked = tester.call(rehearse, "POST", poll)
+    assert blocked["state"] == "failed" and blocked["receipt"]["probe"]["missing"] == ["unknown_field"]
+    gates = release.call(train + "/gates")
+    assert [row["service_id"] for row in gates["components"]] == [upstream, downstream]
+    assert [row["ready"] for row in gates["components"]] == [True, False]
+    first, second = gates["components"]
+    assert first["approval"]["id"] == approval["approval_id"]
+    assert second["targets"][0]["receipt"]["digest"] == blocked["receipt"]["digest"]
+
+    evidence = Path(os.environ["DELIVERY_TRAIN_ADAPTER_DATA"]).parent
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        for width in (1440, 390):
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.goto(release.origin)
+            form = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", "release_manager@example.test"), ("密码", secret)):
+                form.get_by_label(label).fill(value)
+            form.get_by_role("button", name="登录").press("Enter")
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="dispatch", exact=False).press("Enter")
+            page.get_by_role("button", name="打开发布看板").press("Enter")
+            page.get_by_role("button", name=title, exact=False).press("Enter")
+            readiness = page.locator(".train-readiness")
+            cards = readiness.locator("article")
+            expect(cards).to_have_count(2)
+            expect(cards.nth(0)).to_contain_text("schema")
+            expect(cards.nth(1)).to_contain_text("billing")
+            blocker = readiness.get_by_role("link", name="billing · 预演失败")
+            blocker.press("Enter")
+            expect(cards.nth(1)).to_be_focused()
+            expect(cards.nth(1)).to_contain_text(blocked["receipt"]["digest"])
+            expect(cards.nth(1)).to_contain_text("unknown_field")
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            readiness.screenshot(path=evidence / f"two-service-blocker-{width}.png")
+            page.close()
+        browser.close()
+    (evidence / "two-service-blocker.json").write_text(json.dumps(dict(gates=gates, blocking_receipt=blocked), indent=2), encoding="utf-8")
+    print("v3 two-service train: schema first, billing first blocker, exact failed probe and digest reached by keyboard at both widths.")
 
 
 def rollout(release,tester,path,baseline,stages,service,digest,tenant,secret):
@@ -153,6 +211,9 @@ def rollout(release,tester,path,baseline,stages,service,digest,tenant,secret):
         path_wave=f"{train}/waves/{wave['wave_id']}"
         empty=tester.call(path_wave+"/observations","POST",{},201)
         assert empty["decision"]=="await_samples"
+        empty_summary=release.call(train+"/wave-plan")["waves"][i]["observation"]
+        assert empty_summary["observation_id"]==empty["observation_id"]
+        assert (empty_summary["before_sample_count"],empty_summary["after_sample_count"],empty_summary["last_measured_at"])==(0,0,None)
         request=dict(revision=1,approval_id=approval,observation_id=empty["observation_id"])
         key=f"promote-{i}"
         assert release.call(path_wave+"/advance","POST",request,409,key=key)["error"]=="quality_gate_closed"
@@ -164,7 +225,11 @@ def rollout(release,tester,path,baseline,stages,service,digest,tenant,secret):
             saved=tester.call(path_wave+"/samples","POST",sample,201)
             assert tester.call(path_wave+"/samples","POST",sample,201)==saved
             assert tester.call(path_wave+"/samples","POST",dict(sample,requests=1001),409)["error"]=="sample_key_conflict"
+        assert release.call(train+"/wave-plan")["waves"][i]["observation"]==empty_summary
         obs=tester.call(path_wave+"/observations","POST",{},201)
+        observed=release.call(train+"/wave-plan")["waves"][i]["observation"]
+        assert (observed["before_sample_count"],observed["after_sample_count"])==(1,1)
+        assert datetime.fromisoformat(observed["last_measured_at"]).replace(tzinfo=timezone.utc)==measured
         request["observation_id"]=obs["observation_id"]
         if i==1:
             assert obs["decision"]=="pause" and obs["after_errors"]==30 and obs["after_requests"]==1000
@@ -187,6 +252,9 @@ def rollout(release,tester,path,baseline,stages,service,digest,tenant,secret):
             assert step()["state"]=="unknown"
             uncertain=release.call(detail)
             assert uncertain["targets"][0]["state"]=="unknown"
+            progress=release.call(train+"/wave-plan")["waves"][0]["progress"]
+            assert (progress["completed"],progress["total"],progress["unknown"])==(0,1,1)
+            assert progress["first_pending"]["node"]==uncertain["targets"][0]["node"]
             if os.getenv("DELIVERY_VERIFY_BROWSER"):
                 browser_trace(release.origin,tenant,secret,uncertain,"unknown")
         if i==1:
@@ -232,6 +300,7 @@ def rollout(release,tester,path,baseline,stages,service,digest,tenant,secret):
             assert tester.call(detail+"/handover","POST",dict(record,external_receipt="changed"),409)["error"]=="manual_receipt_conflict"
     final=release.call(train+"/wave-plan")
     assert final["state"]=="completed" and all(w["state"]=="done" for w in final["waves"])
+    assert all(w["progress"]["completed"]==len(w["targets"]) and w["progress"]["first_pending"] is None for w in final["waves"])
     (stores.parent/"wave-evidence.json").write_text(json.dumps(dict(waves=final,evidence=evidence),indent=2),encoding="utf-8")
     print("A7-A10 passed: ten unique nodes in waves of one, four and five; empty sample gate, 3% error pause, approved waiver, paused worker and single node effect after lost response.")
 
@@ -240,7 +309,7 @@ def browser_trace(origin,tenant,secret,execution,state):
     from playwright.sync_api import sync_playwright, expect
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel=os.environ.get("DELIVERY_BROWSER_CHANNEL","chrome"),headless=True)
-        page=browser.new_page(viewport={"width":1280,"height":950})
+        page=browser.new_page(viewport={"width":1440,"height":950})
         page.set_default_timeout(10000)
         page.goto(origin)
         form=page.locator("#login")
@@ -251,15 +320,31 @@ def browser_trace(origin,tenant,secret,execution,state):
         page.get_by_role("navigation",name="项目").get_by_role("button",name="dispatch",exact=False).click()
         page.get_by_role("button",name="打开发布看板").click()
         page.get_by_role("button",name="Schema rollout",exact=False).click()
-        card=page.locator("#train-detail article").filter(has=page.get_by_role("heading",name="第 1 波",exact=False))
-        card.get_by_role("button",name="查看节点回执与调用时间线").click()
+        picker=page.get_by_role("group",name="选择生产波次")
+        first=picker.get_by_role("button",name="第 1 波",exact=False)
+        first.focus()
+        page.keyboard.press("Enter")
+        expect(first).to_have_attribute("aria-pressed","true")
+        card=page.locator(".train-waves .train-wave[open]").first
+        page.set_viewport_size({"width":320,"height":900})
+        assert page.evaluate("document.documentElement.scrollWidth===window.innerWidth")
+        expect(card.locator("summary").first).to_contain_text("第 1 波")
+        second=page.locator(".train-wave > summary").nth(1)
+        second.click()
+        expect(card.locator("summary").first).to_contain_text("第 2 波")
+        page.locator(".train-wave > summary").first.click()
+        observation=card.locator(".train-observation")
+        observation.locator("summary").click()
+        expect(observation).to_contain_text("最后样本")
+        expect(observation.get_by_role("meter")).to_have_count(2)
+        card.get_by_role("button",name="查询未知结果与节点回执" if state=="unknown" else "查看节点回执与调用时间线").click()
         report=card.locator(".wave-trace")
         expect(report).to_contain_text(execution["trace_id"])
         expect(report).to_contain_text("prod-00")
-        expect(report).to_contain_text(state)
+        expect(report).to_contain_text("结果未知" if state=="unknown" else "已回读")
         expect(report).to_contain_text(execution["targets"][0]["digest"])
         if state=="done":
-            expect(report).to_contain_text("实际 "+execution["targets"][0]["digest"])
+            expect(report.locator(".train-digest").filter(has_text="实际回读")).to_contain_text(execution["targets"][0]["digest"])
         evidence_dir=Path(os.environ["DELIVERY_TRAIN_ADAPTER_DATA"]).parent
         report.screenshot(path=evidence_dir/f"wave-{state}.png")
         browser.close()

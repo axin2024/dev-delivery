@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import sys
+from pathlib import Path
 
 from baselines_http import member, provision
 from release_candidates_http import content
@@ -64,5 +65,61 @@ def run(origin):
     return tenant,secret,admin,product,engineer,release,base,ids,pins,repositories
 
 
+def browser_services(origin, tenant, secret, ids, pins, evidence):
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        for width in (1440, 390):
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(origin)
+            form = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", "engineer@example.test"), ("密码", secret)):
+                form.get_by_label(label).fill(value)
+            form.get_by_role("button", name="登录").press("Enter")
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="dispatch", exact=False).press("Enter")
+            page.get_by_role("button", name="打开发布看板").press("Enter")
+            catalog = page.locator("#train-services")
+            billing, orders, schema = [catalog.locator(f"#catalog-service-{service}") for service in ids]
+            select = orders.get_by_role("button", name="orders", exact=True)
+            select.press("Enter")
+            expect(select).to_be_focused()
+            expect(select).to_have_attribute("aria-pressed", "true")
+            expect(schema).to_contain_text("直接前置")
+            expect(billing).to_have_attribute("data-service-relation", "")
+            expect(orders).to_contain_text(pins[1]["digest"])
+            expect(schema).to_contain_text(pins[2]["digest"])
+            editor = orders.locator("details").filter(has_text="编辑上游服务")
+            editor.locator("summary").press("Enter")
+            editor.get_by_label("选择完整上游集合").select_option(str(ids[0]))
+            with page.expect_response(lambda response: response.url.endswith(f"/{ids[1]}/dependencies") and response.request.method == "PUT") as saved:
+                editor.get_by_role("button", name="编辑上游服务").press("Enter")
+            assert saved.value.ok and saved.value.json()["service_id"] == ids[1]
+            expect(select).to_be_focused()
+            expect(billing).to_contain_text("直接前置")
+            expect(schema).to_contain_text("间接前置")
+            selection = catalog.get_by_role("status").filter(has_text="前置服务")
+            expect(selection).to_contain_text("负责人 #")
+            expect(selection).to_contain_text("前置服务 2 个")
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            catalog.scroll_into_view_if_needed()
+            page.screenshot(path=evidence / f"catalog-dependencies-{width}.png")
+            editor.locator("summary").press("Enter")
+            editor.get_by_label("选择完整上游集合").select_option(str(ids[2]))
+            with page.expect_response(lambda response: response.url.endswith(f"/{ids[1]}/dependencies") and response.request.method == "PUT") as restored:
+                editor.get_by_role("button", name="编辑上游服务").press("Enter")
+            assert restored.value.ok and restored.value.json()["service_id"] == ids[1]
+            expect(schema).to_contain_text("直接前置")
+            assert errors == [], errors
+            page.close()
+        browser.close()
+    print("Service dependency view passed: keyboard focus, direct and transitive predecessors, owner and verified digests at 1440px and 390px.")
+
+
 if __name__=="__main__":
-    run(sys.argv[1])
+    origin = sys.argv[1]
+    tenant, secret, _, _, _, _, _, ids, pins, _ = run(origin)
+    if directory := os.getenv("DELIVERY_TEST_SERVICE_EVIDENCE"):
+        browser_services(origin, tenant, secret, ids, pins, Path(directory))

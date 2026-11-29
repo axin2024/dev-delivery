@@ -73,6 +73,12 @@ fieldset { display: grid; gap: .7rem; margin: .7rem 0; border: 1px solid #cdd9e2
 .train-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(22rem,100%),1fr)); gap:1.2rem; }
 #train-board article { overflow-wrap:anywhere; }
 #train-detail { min-width: 0; overflow-wrap: anywhere; }
+.service-dependency { margin-block: .4rem; padding: .55rem .65rem; border: 1px solid #dce5ec; border-radius: .4rem; }
+.service-dependency h4 { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .6rem; margin: 0; }
+.service-dependency p { margin: .4rem 0; }
+.service-relation { font-size: .9rem; font-weight: 700; }
+.service-dependency[data-service-relation="selected"] { border-color: #28568b; background: #eef5fc; }
+.service-dependency:is([data-service-relation="direct"], [data-service-relation="indirect"]) { border-color: #367568; background: #edf7f3; }
 .train-readiness, .train-wave-board { margin-block: 1rem; }
 .train-readiness h4, .train-wave-board h4 { margin: .8rem 0 .35rem; }
 .train-readiness h5, .train-wave-board h5 { margin: .35rem 0; font-size: .95rem; }

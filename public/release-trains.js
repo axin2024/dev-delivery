@@ -57,22 +57,55 @@ async function trainPages(path) {
   return items;
 }
 
-async function trainBoard(selected) {
+async function trainBoard(selected, selectedService) {
   const base = projectPath('/release-services');
   const [graph, envs, trains, repos, baselines, artifacts] = await Promise.all([
     call(base), trainPages('/environments'), trainPages('/release-trains'), trainPages('/repositories'), trainPages('/baselines'), trainPages('/artifacts')
   ]);
   const byId = new Map(graph.services.map(s => [s.service_id,s]));
   const services = $('train-services');
-  services.replaceChildren();
+  const selection = textNode('p', '选择服务查看前置项和负责人。');
+  selection.setAttribute('role', 'status');
+  const cards = new Map();
+  services.replaceChildren(selection);
+  const selectService = (id) => {
+    const chosen = byId.get(id);
+    const direct = new Set(chosen.upstream_ids);
+    const upstream = new Set(direct);
+    for (const parent of upstream) {
+      for (const ancestor of byId.get(parent).upstream_ids) upstream.add(ancestor);
+    }
+    for (const [key, {card, button, relation}] of cards) {
+      const kind = key === id ? 'selected' : direct.has(key) ? 'direct' : upstream.has(key) ? 'indirect' : '';
+      card.dataset.serviceRelation = kind;
+      button.setAttribute('aria-pressed', String(key === id));
+      relation.textContent = {selected:'当前服务',direct:'直接前置',indirect:'间接前置'}[kind] ?? '';
+      relation.hidden = !kind;
+    }
+    selection.textContent = `${chosen.name} · 负责人 #${chosen.owner_id} · ${upstream.size ? `前置服务 ${upstream.size} 个` : '无前置服务'}`;
+  };
   for (const id of graph.order) {
     const s = byId.get(id);
     const card = document.createElement('article');
+    card.className = 'service-dependency';
+    card.id = `catalog-service-${id}`;
+    const button = actionButton(s.name, () => selectService(id));
+    button.setAttribute('aria-pressed', 'false');
+    const relation = textNode('span', '');
+    relation.className = 'service-relation';
+    relation.hidden = true;
+    const title = document.createElement('h4');
+    title.append(button, relation);
     const parents = s.upstream_ids.map(k => byId.get(k).name).join('、');
-    card.append(textNode('h4', s.name),textNode('p','负责人 #'+s.owner_id+' · '+(parents?'依赖 '+parents:'可先发布')),
-      textNode('code', s.digest || '待负责人签名'));
+    card.append(title,textNode('p','负责人 #'+s.owner_id+' · '+(parents?'依赖 '+parents:'可先发布')));
+    card.append(s.digest ? trainDigest('制品 SHA-256', s.digest) : textNode('p', '待负责人签名'));
+    cards.set(id, {card, button, relation});
     if (s.owner_id === state.actor.account_id) {
-      const update = (action,body) => call(base+'/'+id+'/'+action,'PUT',{revision:s.revision,...body}).then(() => trainBoard(selected));
+      const update = async (action, body) => {
+        await call(base+'/'+id+'/'+action,'PUT',{revision:s.revision,...body});
+        await trainBoard(selected, id);
+        $(`catalog-service-${id}`).querySelector('h4 button').focus();
+      };
       card.append(trainEditor('编辑上游服务',[['parents','选择完整上游集合','multiple',graph.services.filter(x => x.service_id!==id).map(x=>[x.service_id,x.name])]],
         f => update('dependencies',{upstream_ids:f.getAll('parents').map(Number)})));
       const upstream = card.querySelector('select');
@@ -83,6 +116,8 @@ async function trainBoard(selected) {
     }
     services.append(card);
   }
+  if (cards.has(selectedService)) selectService(selectedService);
+  if (!cards.size) selection.textContent = '尚未登记服务。';
   const envList = $('train-environments');
   envList.replaceChildren();
   for (const env of envs.filter(x=>x.stage!=='development')) {

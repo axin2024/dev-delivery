@@ -646,8 +646,7 @@ function readWorkLinks(id) {
     link.repository_name + ' / ' + link.branch + '　' + link.commit_sha.slice(0, 12),
     async () => {
       await viewRepository(link.repository_id);
-      await viewSnapshot(link.repository_id, link.snapshot_id);
-      $('snapshot-detail').scrollIntoView({block: 'start'});
+      await viewSnapshot(link.repository_id, link.snapshot_id, true);
     }));
 }
 
@@ -697,20 +696,25 @@ async function viewRepository(id, after = 0) {
   }
 }
 
-async function viewSnapshot(repo, id) {
+async function viewSnapshot(repo, id, focusSnapshot = false) {
   const snapshot = await call(projectPath('/repositories/') + repo + '/snapshots/' + id);
   const target = $('snapshot-detail');
   const article = document.createElement('article');
-  article.append(textNode('h3', '快照 #' + id + '　' + snapshot.branch + (snapshot.current ? ' · 当前' : ' · 历史')),
-    textNode('code', snapshot.commit_sha), textNode('p', snapshot.message));
+  const heading = textNode('h3', '快照 #' + id + '　' + snapshot.branch + (snapshot.current ? ' · 当前' : ' · 历史'));
+  heading.tabIndex = -1;
+  article.append(heading, textNode('code', snapshot.commit_sha), textNode('p', snapshot.message));
   if (!snapshot.build_runs.length) article.append(textNode('p', '等待构建回执'));
   for (const build of snapshot.build_runs) {
-    article.append(textNode('p', '构建 #' + build.id + ' · ' + build.provider_run_id + ' · ' + buildStatus[build.status]));
+    const record = document.createElement('details');
+    record.append(textNode('summary', '构建 #' + build.id + ' · ' + build.provider_run_id + ' · ' + buildStatus[build.status]),
+      textNode('p', '执行序号 ' + build.run_sequence + ' · 更新时间 ' + build.updated_at + ' UTC'));
+    article.append(record);
   }
   for (const merge of snapshot.merge_requests) {
     article.append(textNode('p', '合并请求 ' + merge.remote_id + ' · ' + mergeStatus[merge.state] + ' · ' + merge.title));
   }
   target.replaceChildren(article);
+  if (focusSnapshot) heading.focus();
 }
 
 function readRepositoryEvents(id) {

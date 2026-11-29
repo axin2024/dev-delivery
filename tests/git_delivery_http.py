@@ -57,6 +57,37 @@ def signed(origin, key, event, expected=200, *, stamp=None, secret=None):
         return result
 
 
+def verify_failed_build(origin, tenant, password, sha, snapshot, build, evidence):
+    from pathlib import Path
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        for width in (1440, 390):
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.goto(origin)
+            login = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", "engineer@example.test"), ("密码", password)):
+                login.get_by_label(label).fill(value)
+            login.get_by_role("button", name="登录").press("Enter")
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="release", exact=False).press("Enter")
+            page.locator("#work-items").get_by_role("button", name="report", exact=False).press("Enter")
+            links = page.locator("#git-links")
+            links.get_by_role("button", name=sha[:12], exact=False).press("Enter")
+            detail = page.locator("#snapshot-detail")
+            heading = detail.get_by_role("heading", name=f"快照 #{snapshot}　feature/export · 历史", exact=True)
+            expect(heading).to_be_focused()
+            expect(detail.locator("code")).to_have_text(sha)
+            failed = detail.locator("summary").filter(has_text=f"构建 #{build['id']} · run-b · 失败")
+            failed.press("Enter")
+            expect(detail.get_by_text(f"执行序号 2 · 更新时间 {build['updated_at']} UTC", exact=True)).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            detail.screenshot(path=Path(evidence) / f"failed-build-{width}.png")
+            page.close()
+        browser.close()
+    print("FR-03 browser: task links to historical commit and exact failed build, with execution sequence and timestamp.")
+
+
 def run(origin, peer):
     if not re.search(r"(?:^mysql:|;)dbname=delivery_test_[a-z0-9_]+(?:;|$)", os.environ.get("DELIVERY_DSN", "")):
         raise RuntimeError("Use an isolated delivery_test_* database.")
@@ -172,6 +203,11 @@ def run(origin, peer):
     assert sum(row["external_id"] == "first" for row in journal) == 1
     assert all(row["imported_by"] is None for row in journal)
     assert engineer.call(front + "/events")["items"][0]["imported_by"] == product_id
+    link(backend, b_snapshot)
+    [failed] = engineer.call(back + f"/snapshots/{b_snapshot}")["build_runs"]
+    assert failed["status"] == "failed" and failed["provider_run_id"] == "run-b"
+    if evidence := os.getenv("DELIVERY_FAILED_BUILD_EVIDENCE"):
+        verify_failed_build(origin, tenant, password, b, b_snapshot, failed, evidence)
     print("AC-05–06 passed: actual Git identities, repository isolation, signed and offline events, and late build fencing.")
 
 

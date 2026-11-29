@@ -2,12 +2,62 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import os
+from pathlib import Path
 import re
 import secrets
 import sys
 from threading import Barrier
 
 from baselines_http import Session, provision, member
+
+
+def verify_sprint_calendar(origin, tenant, password, evidence):
+    from playwright.sync_api import expect, sync_playwright
+
+    def choose_month(calendar, month):
+        expect(calendar.page.locator("main")).to_have_attribute("aria-busy", "false")
+        calendar.get_by_label("月份").fill(month)
+        calendar.get_by_role("button", name="查看月份").press("Enter")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel=os.getenv("DELIVERY_TEST_CHROME_CHANNEL", "chrome"))
+        for width in (1440, 390):
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.goto(origin)
+            login = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", "product@example.test"), ("密码", password)):
+                login.get_by_label(label).fill(value)
+            login.get_by_role("button", name="登录").press("Enter")
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="fulfillment", exact=False).press("Enter")
+            calendar = page.locator("#sprint-calendar")
+            expect(page.locator("#project-detail")).to_be_visible()
+            expect(page.locator("main")).to_have_attribute("aria-busy", "false")
+            calendar.locator("summary").press("Enter")
+            expect(calendar).to_have_js_property("open", True)
+            expect(page.locator("main")).to_have_attribute("aria-busy", "false")
+            expect(page.locator("#message")).to_be_hidden()
+            choose_month(calendar, "2026-11")
+            conflict = calendar.get_by_role("region", name="跨团队日期冲突").locator("article")
+            expect(conflict).to_have_count(1)
+            for value in ("日期冲突 · pack → dispatch", "前置 warehouse · 2026-11-01 至 2026-11-03",
+                          "后续 integrations · 2026-11-04 至 2026-11-11", "最迟交接 2026-11-02"):
+                expect(conflict.get_by_text(value, exact=False)).to_be_visible()
+            expect(calendar.get_by_role("button", name="warehouse / first", exact=False)).to_contain_text("日期冲突")
+            expect(calendar.get_by_role("button", name="integrations / next", exact=False)).to_contain_text("日期冲突")
+            expect(calendar.get_by_role("button", name="warehouse / late", exact=False).get_by_text("日期冲突")).to_be_hidden()
+            if width == 1440:
+                expect(calendar.locator(".calendar-track").first).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            calendar.screenshot(path=evidence / f"sprint-date-conflicts-{width}.png")
+            conflict.get_by_role("button", name="打开任务 dispatch", exact=True).press("Enter")
+            expect(page.locator("#work-detail h3")).to_be_focused()
+            expect(page.locator("#work-detail h3")).to_contain_text("dispatch")
+            choose_month(calendar, "2026-12")
+            expect(calendar.get_by_text("本月无迭代。", exact=True)).to_be_visible()
+            expect(calendar.get_by_text("本月无跨团队日期冲突。", exact=True)).to_be_visible()
+            page.close()
+        browser.close()
+    print("FR-02 browser: both affected teams, actual date conflict and keyboard trace on desktop and phone.")
 
 
 def run(origin, peer):
@@ -126,7 +176,22 @@ def run(origin, peer):
     assert int(product.call(f"{base}/sprints/{first}")["used"]) == 3
     assert int(product.call(f"{base}/sprints/{late}")["used"]) == 0
     assert set(product.call(forward, "PUT", dict(dependency, due_on="2026-11-02"))["affected_sprint_ids"]) == {first, next_sprint}
+    calendar = base + "/sprint-calendar"
+    assert [row["id"] for row in product.call(calendar + "?month=2026-11")["items"]] == [first, next_sprint, late]
+    assert [row["id"] for row in product.call(calendar + f"?month=2026-11&after={first}")["items"]] == [next_sprint, late]
+    assert product.call(calendar + "?month=2026-12")["items"] == []
+    assert product.call(calendar + "?month=2026-13", status=422)["details"]["field"] == "month"
+    conflicts = calendar + "/conflicts?month=2026-11"
+    [date_conflict] = product.call(conflicts)["items"]
+    assert (date_conflict["sprint_id"], date_conflict["predecessor_sprint_id"], date_conflict["required_on"]) == (
+        next_sprint, first, "2026-11-02")
+    assert date_conflict["reason"] == "predecessor_due_late"
+    assert product.call(conflicts + f"&after={downstream}&predecessor_after={up}")["items"] == []
+    assert outside.call(conflicts, status=404)["error"] == "project_not_found"
+    if evidence := os.getenv("DELIVERY_SPRINT_CALENDAR_EVIDENCE"):
+        verify_sprint_calendar(origin, tenant, password, Path(evidence))
     assert not product.call(forward, "PUT", dependency)["schedule_conflicts"]
+    assert product.call(conflicts)["items"] == []
     assert outside.call(f"{base}/sprints/{first}", status=404)["error"] == "project_not_found"
     actions = product.call(f"{base}/work-items/{up}/timeline")["items"]
     assert sum(row["action"] == "work_item_scheduled" for row in actions) == 1

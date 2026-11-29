@@ -557,6 +557,109 @@ function readSprints() {
     + '　' + item.used + ' / ' + item.capacity + ' 点', () => viewSprint(item.id)));
 }
 
+async function openCalendarDetail(view, id, target) {
+  await view(id);
+  const heading = $(target).querySelector('h3');
+  heading.tabIndex = -1;
+  heading.focus();
+}
+
+function markCalendarConflicts() {
+  const affected = new Set();
+  for (const conflict of $('sprint-calendar-conflicts').querySelectorAll('[data-affected-sprints]')) {
+    for (const id of conflict.dataset.affectedSprints.split(' ')) affected.add(id);
+  }
+  for (const sprint of $('sprint-calendar-dates').querySelectorAll('[data-sprint-id]')) {
+    sprint.querySelector('.calendar-conflict-label').hidden = !affected.has(sprint.dataset.sprintId);
+  }
+}
+
+async function readCalendarSprints(month, after = 0) {
+  const data = await call(projectPath('/sprint-calendar') + '?' + new URLSearchParams({month, after}));
+  const area = $('sprint-calendar-dates');
+  const [year, number] = month.split('-').map(Number);
+  const days = new Date(Date.UTC(year, number, 0)).getUTCDate();
+  area.style.setProperty('--calendar-days', days);
+  if (!after) {
+    const axis = document.createElement('div');
+    axis.className = 'calendar-axis';
+    axis.setAttribute('aria-hidden', 'true');
+    for (const day of [1, 15, days]) axis.append(textNode('span', day + ' 日'));
+    area.replaceChildren(textNode('h3', year + ' 年 ' + number + ' 月'), axis);
+    if (!data.items.length) area.append(textNode('p', '本月无迭代。'));
+  }
+  for (const sprint of data.items) {
+    const label = sprint.team + ' / ' + sprint.title;
+    const button = actionButton(label, () => openCalendarDetail(viewSprint, sprint.id, 'sprint-detail'));
+    button.dataset.sprintId = sprint.id;
+    button.className = 'calendar-sprint';
+    const dates = textNode('span', sprint.starts_on + ' 至 ' + sprint.ends_on);
+    const warning = textNode('strong', '日期冲突');
+    warning.className = 'calendar-conflict-label';
+    warning.hidden = true;
+    const track = document.createElement('span');
+    track.className = 'calendar-track';
+    track.setAttribute('aria-hidden', 'true');
+    const bar = document.createElement('span');
+    const day = date => Number(date.slice(8));
+    const start = sprint.starts_on.startsWith(month) ? day(sprint.starts_on) : 1;
+    const end = sprint.ends_on.startsWith(month) ? day(sprint.ends_on) : days;
+    bar.style.gridColumn = start + ' / ' + (end + 1);
+    track.append(bar);
+    button.replaceChildren(textNode('strong', label), dates, warning, track);
+    area.append(button);
+  }
+  if (data.next_after !== null) {
+    const more = actionButton('加载更多迭代', async () => {
+      await readCalendarSprints(month, data.next_after);
+      more.remove();
+    });
+    area.append(more);
+  }
+  markCalendarConflicts();
+}
+
+async function readCalendarConflicts(month, after = 0, predecessorAfter = 0) {
+  const query = new URLSearchParams({month, after, predecessor_after: predecessorAfter});
+  const data = await call(projectPath('/sprint-calendar/conflicts') + '?' + query);
+  const area = $('sprint-calendar-conflicts');
+  if (!after) {
+    area.replaceChildren();
+    if (!data.items.length) area.append(textNode('p', '本月无跨团队日期冲突。'));
+  }
+  for (const edge of data.items) {
+    const warning = document.createElement('article');
+    warning.className = 'calendar-conflict';
+    warning.dataset.affectedSprints = [edge.sprint_id, edge.predecessor_sprint_id].filter(Boolean).join(' ');
+    const predecessorDates = edge.predecessor_sprint_id
+      ? edge.predecessor_starts_on + ' 至 ' + edge.predecessor_ends_on : '未排期';
+    warning.append(textNode('h4', '日期冲突 · ' + edge.predecessor_code + ' → ' + edge.work_code),
+      textNode('p', '前置 ' + edge.predecessor_team + ' · ' + predecessorDates),
+      textNode('p', '后续 ' + edge.team + ' · ' + edge.starts_on + ' 至 ' + edge.ends_on),
+      textNode('p', '最迟交接 ' + edge.required_on + ' · 依赖责任人 #' + edge.owner_id),
+      actionButton('打开任务 ' + edge.work_code, () => openCalendarDetail(viewWork, edge.work_item_id, 'work-detail')));
+    area.append(warning);
+  }
+  if (data.next_after !== null) {
+    const more = actionButton('加载更多日期冲突', async () => {
+      await readCalendarConflicts(month, data.next_after.work_item_id, data.next_after.predecessor_id);
+      more.remove();
+    });
+    area.append(more);
+  }
+  markCalendarConflicts();
+}
+
+function refreshOpenCalendar() {
+  if (!$('sprint-calendar').open) return;
+  const field = $('sprint-calendar-month').elements.month;
+  if (!field.value) {
+    const today = new Date();
+    field.value = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0');
+  }
+  return Promise.all([readCalendarSprints(field.value), readCalendarConflicts(field.value)]);
+}
+
 async function viewSprint(id, after = 0) {
   const sprint = await call(projectPath('/sprints/') + id + '?after=' + after);
   state.sprint = sprint;
@@ -623,8 +726,7 @@ async function viewWork(id) {
     if (canPlan()) {
       row.append(actionButton('删除依赖', async () => {
         await call(workPath(id) + '/dependencies/' + edge.predecessor_id, 'DELETE');
-        await viewWork(id);
-        await readTimeline();
+        await Promise.all([viewWork(id), readTimeline(), refreshOpenCalendar()]);
       }));
     }
     dependencies.append(row);
@@ -734,11 +836,13 @@ function resetDeliveryViews() {
   state.scope = state.baseline = state.change = state.work = state.sprint = state.repository = null;
   renderBaselineDifferences();
   resetProposal();
+  $('sprint-calendar').open = false;
   for (const id of ['changes', 'change-detail', 'sprints', 'sprint-detail', 'work-items', 'work-detail',
+    'sprint-calendar-dates', 'sprint-calendar-conflicts',
     'repositories', 'repository-detail', 'snapshot-detail', 'repository-events', 'git-links']) {
     $(id).replaceChildren();
   }
-  for (const id of ['create-sprint', 'create-work', 'review-change', 'schedule-work', 'save-dependency',
+  for (const id of ['create-sprint', 'sprint-calendar-month', 'create-work', 'review-change', 'schedule-work', 'save-dependency',
     'register-repository', 'import-git', 'link-git']) $(id).reset();
   for (const id of ['review-change', 'work-actions', 'import-editor', 'link-git']) $(id).hidden = true;
   resetTesting();
@@ -886,10 +990,14 @@ form('review-change', async fields => {
   await Promise.all([readChanges(), viewChange(change.id), readWork(), readCases(), readTimeline()]);
   showMessage('评审结果已记录。');
 });
+form('sprint-calendar-month', refreshOpenCalendar);
+$('sprint-calendar').addEventListener('toggle', () => {
+  if ($('sprint-calendar').open) run(refreshOpenCalendar);
+});
 form('create-sprint', async fields => {
   const sprint = await call(projectPath('/sprints'), 'POST', {...fields, capacity: Number(fields.capacity)});
   $('create-sprint').reset();
-  await Promise.all([readSprints(), viewSprint(sprint.id), readTimeline()]);
+  await Promise.all([readSprints(), viewSprint(sprint.id), readTimeline(), refreshOpenCalendar()]);
 });
 form('create-work', async fields => {
   const work = await call(projectPath('/work-items'), 'POST',
@@ -899,13 +1007,14 @@ form('create-work', async fields => {
 });
 form('schedule-work', async fields => {
   const work = await call(workPath(state.work.id) + '/schedule', 'PUT', {sprint_id: fields.sprint_id ? Number(fields.sprint_id) : null});
-  await Promise.all([readSprints(), viewWork(work.id), readTimeline(), ...(state.sprint ? [viewSprint(state.sprint.id)] : [])]);
+  await Promise.all([readSprints(), viewWork(work.id), readTimeline(), refreshOpenCalendar(),
+    ...(state.sprint ? [viewSprint(state.sprint.id)] : [])]);
   showMessage('任务排期已保存。');
 });
 form('save-dependency', async fields => {
   const work = await call(workPath(state.work.id) + '/dependencies/' + fields.predecessor_id, 'PUT',
     {owner_id: Number(fields.owner_id), due_on: fields.due_on});
-  await Promise.all([viewWork(work.id), readTimeline()]);
+  await Promise.all([viewWork(work.id), readTimeline(), refreshOpenCalendar()]);
 });
 form('register-repository', async fields => {
   const repository = await call(projectPath('/repositories'), 'POST', fields);

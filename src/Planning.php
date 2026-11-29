@@ -3,10 +3,15 @@ declare(strict_types=1);
 
 namespace DevDelivery;
 
+use DateTimeImmutable;
 use PDOException;
 
 final readonly class Planning
 {
+    private const DATE_CONFLICT = "CASE WHEN sw.id IS NULL THEN NULL
+        WHEN sp.id IS NULL THEN 'predecessor_unscheduled'
+        WHEN sp.ends_on > LEAST(sw.starts_on,d.due_on) THEN 'predecessor_due_late' END";
+
     public function __construct(private Store $store, private Projects $projects, private Audit $audit)
     {
     }
@@ -72,6 +77,48 @@ final readonly class Planning
             WHERE tenant_id=? AND project_id=? AND sprint_id=? AND id>? ORDER BY id LIMIT 51',
             [$actor->tenantId, $project, $id, $after]);
         return $sprint + ['items' => array_slice($rows, 0, 50), 'next_after' => count($rows) > 50 ? $rows[49]['id'] : null];
+    }
+
+    public function sprintCalendar(Actor $actor, int $project, mixed $month, int $after): array
+    {
+        $this->projects->view($actor, $project);
+        [$first, $last] = $this->monthBounds($month);
+        $afterDate = $after === 0 ? '1000-01-01' : $this->sprint($actor, $project, $after)['starts_on'];
+        $rows = $this->store->all('SELECT id, team, code, title, starts_on, ends_on FROM sprints
+            WHERE tenant_id=? AND project_id=? AND starts_on<=? AND ends_on>=?
+                AND (starts_on>? OR (starts_on=? AND id>?)) ORDER BY starts_on, id LIMIT 51',
+            [$actor->tenantId, $project, $last, $first, $afterDate, $afterDate, $after]);
+        return ['items' => array_slice($rows, 0, 50), 'next_after' => count($rows) > 50 ? $rows[49]['id'] : null];
+    }
+
+    public function sprintCalendarConflicts(Actor $actor, int $project, mixed $month, int $after, int $predecessorAfter): array
+    {
+        $this->projects->view($actor, $project);
+        [$first, $last] = $this->monthBounds($month);
+        $rows = $this->store->all('SELECT d.work_item_id, d.predecessor_id, d.due_on, d.owner_id,
+                w.code AS work_code, w.team, sw.id AS sprint_id, sw.starts_on, sw.ends_on,
+                p.code AS predecessor_code, p.team AS predecessor_team, sp.id AS predecessor_sprint_id,
+                sp.starts_on AS predecessor_starts_on, sp.ends_on AS predecessor_ends_on,
+                LEAST(sw.starts_on,d.due_on) AS required_on, ' . self::DATE_CONFLICT . ' AS reason
+            FROM work_dependencies d
+            JOIN work_items w ON (w.tenant_id,w.project_id,w.id)=(d.tenant_id,d.project_id,d.work_item_id)
+            JOIN work_items p ON (p.tenant_id,p.project_id,p.id)=(d.tenant_id,d.project_id,d.predecessor_id)
+            JOIN sprints sw ON (sw.tenant_id,sw.project_id,sw.id)=(w.tenant_id,w.project_id,w.sprint_id)
+            LEFT JOIN sprints sp ON (sp.tenant_id,sp.project_id,sp.id)=(p.tenant_id,p.project_id,p.sprint_id)
+            WHERE d.tenant_id=? AND d.project_id=? AND w.team<>p.team
+                AND (d.work_item_id,d.predecessor_id)>(?,?)
+                AND ((sw.starts_on<=? AND sw.ends_on>=?) OR (sp.starts_on<=? AND sp.ends_on>=?))
+                AND (' . self::DATE_CONFLICT . ') IS NOT NULL
+            ORDER BY d.work_item_id, d.predecessor_id LIMIT 51',
+            [$actor->tenantId, $project, $after, $predecessorAfter, $last, $first, $last, $first]);
+        return ['items' => array_slice($rows, 0, 50), 'next_after' => count($rows) > 50
+            ? ['work_item_id' => $rows[49]['work_item_id'], 'predecessor_id' => $rows[49]['predecessor_id']] : null];
+    }
+
+    private function monthBounds(mixed $month): array
+    {
+        $first = Input::date(['month' => is_string($month) ? $month . '-01' : null], 'month');
+        return [$first, (new DateTimeImmutable($first))->format('Y-m-t')];
     }
 
     public function workView(Actor $actor, int $project, int $id): array
@@ -162,7 +209,8 @@ final readonly class Planning
     private function diagnose(Actor $actor, int $project, int $id): array
     {
         $edges = $this->store->all('SELECT d.work_item_id, d.predecessor_id, d.owner_id, d.due_on,
-                w.sprint_id, p.sprint_id AS predecessor_sprint_id, sw.starts_on, sp.ends_on AS predecessor_ends_on
+                w.sprint_id, p.sprint_id AS predecessor_sprint_id, sw.starts_on, sp.ends_on AS predecessor_ends_on,
+                ' . self::DATE_CONFLICT . ' AS reason
             FROM work_dependencies d JOIN work_items w ON w.id=d.work_item_id JOIN work_items p ON p.id=d.predecessor_id
             LEFT JOIN sprints sw ON sw.id=w.sprint_id LEFT JOIN sprints sp ON sp.id=p.sprint_id
             WHERE d.tenant_id=? AND d.project_id=? ORDER BY d.work_item_id, d.predecessor_id', [$actor->tenantId, $project]);
@@ -177,9 +225,8 @@ final readonly class Planning
             if ($predecessor === $id && $edge['sprint_id'] !== null) {
                 $roots[$work] = $work;
             }
-            if (($work === $id || $predecessor === $id) && $edge['sprint_id'] !== null
-                && ($edge['predecessor_sprint_id'] === null || $edge['predecessor_ends_on'] > min($edge['starts_on'], $edge['due_on']))) {
-                $conflicts[] = $edge + ['reason' => $edge['predecessor_sprint_id'] === null ? 'predecessor_unscheduled' : 'predecessor_due_late'];
+            if (($work === $id || $predecessor === $id) && $edge['reason'] !== null) {
+                $conflicts[] = $edge;
                 $sprints[] = $edge['sprint_id'];
                 if ($edge['predecessor_sprint_id'] !== null) {
                     $sprints[] = $edge['predecessor_sprint_id'];

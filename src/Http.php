@@ -256,6 +256,9 @@ final class Http
             'POST /changes' => [201, $changes->create($actor, $project, $body)],
             'GET /sprints' => [200, $planning->listing($actor, $project, $this->cursor(), 'sprints')],
             'POST /sprints' => [201, $planning->createSprint($actor, $project, $body)],
+            'GET /sprint-calendar' => [200, $planning->sprintCalendar($actor, $project, $_GET['month'] ?? null, $this->cursor())],
+            'GET /sprint-calendar/conflicts' => [200, $planning->sprintCalendarConflicts($actor, $project, $_GET['month'] ?? null,
+                $this->cursor(), $this->cursor('predecessor_after'))],
             'GET /work-items' => [200, $planning->listing($actor, $project, $this->cursor(), 'work_items')],
             'POST /work-items' => [201, $planning->createWork($actor, $project, $body)],
             'GET /repositories' => [200, $git->listing($actor, $project, $this->cursor())],
@@ -334,9 +337,9 @@ final class Http
         return $accounts->find($_SESSION['tenant_id'], $_SESSION['account_id']);
     }
 
-    private function cursor(): int
+    private function cursor(string $name = 'after'): int
     {
-        $cursor = filter_var($_GET['after'] ?? 0, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+        $cursor = filter_var($_GET[$name] ?? 0, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
         if ($cursor === false) {
             throw new Problem(422, 'invalid_cursor');
         }

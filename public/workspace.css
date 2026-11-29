@@ -44,6 +44,21 @@ fieldset { display: grid; gap: .7rem; margin: .7rem 0; border: 1px solid #cdd9e2
 .alert { color: #7d2026; }
 #work-detail, #sprint-detail, #change-detail { margin-top: .75rem; }
 .panel details { margin: .75rem 0; }
+.calendar-month { display: flex; flex-wrap: wrap; gap: .55rem; align-items: end; margin-block-end: .9rem; }
+#sprint-calendar-dates { display: grid; gap: .4rem; margin-block-end: .9rem; }
+#sprint-calendar-dates h3 { margin-bottom: 0; }
+.calendar-axis { display: flex; justify-content: space-between; color: #40566c; font-size: .86rem; }
+.calendar-sprint, .calendar-conflict { display: grid; gap: .25rem; width: 100%; padding: .5rem .7rem; border: 1px solid #cdd9e2; border-radius: .35rem; overflow-wrap: anywhere; }
+.calendar-sprint { background: #f5f8fc; color: #243e5c; text-align: left; }
+.calendar-sprint:hover { background: #e6eff9; }
+.calendar-sprint:has(.calendar-conflict-label:not([hidden])), .calendar-conflict { border-inline-start: 3px solid #8c3236; }
+.calendar-conflict { margin-block: .45rem; background: #fff6f2; }
+.calendar-conflict h4, .calendar-conflict p { margin: 0; }
+.calendar-conflict h4, .calendar-conflict-label { color: #7d2026; }
+.calendar-track { display: grid; grid-template-columns: repeat(var(--calendar-days), minmax(0, 1fr)); height: .45rem; background: #e0e8f0; border-radius: .25rem; }
+.calendar-track > span { background: #28568b; border-radius: .25rem; }
+.calendar-sprint:has(.calendar-conflict-label:not([hidden])) .calendar-track > span { background: #8c3236; }
+@media (max-width: 48rem) { .calendar-axis, .calendar-track { display: none; } }
 #snapshot-detail article, #repository-detail article { display: grid; gap: .4rem; }
 #repository-detail code, #snapshot-detail code { user-select: all; }
 @media (max-width: 48rem) { #workspace { grid-template-columns: minmax(0, 1fr); } }

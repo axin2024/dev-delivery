@@ -148,6 +148,18 @@
           </section>
           <section class="panel">
             <h2>迭代与团队依赖</h2>
+            <details id="sprint-calendar">
+              <summary>迭代日历</summary>
+              <form id="sprint-calendar-month" class="calendar-month">
+                <label>月份<input name="month" type="month" min="1000-01" max="9999-12" pattern="[0-9]{4}-[0-9]{2}" placeholder="YYYY-MM" required></label>
+                <button>查看月份</button>
+              </form>
+              <div id="sprint-calendar-dates" aria-live="polite"></div>
+              <section aria-labelledby="calendar-conflict-title">
+                <h3 id="calendar-conflict-title">跨团队日期冲突</h3>
+                <div id="sprint-calendar-conflicts" aria-live="polite"></div>
+              </section>
+            </details>
             <div id="sprints" class="item-list"></div>
             <div id="sprint-detail"></div>
             <details id="sprint-editor" hidden>

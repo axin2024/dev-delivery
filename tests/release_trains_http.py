@@ -148,42 +148,71 @@ def verify_two_service_blocker(release, tester, path, baseline, stages, upstream
     rehearse = train + "/rehearse"
     poll = dict(revision=1, node="stage-1", service_id=downstream)
     assert tester.call(rehearse, "POST", poll, 409)["error"] == "upstream_rehearsal_required"
-    passed = tester.call(rehearse, "POST", dict(poll, service_id=upstream))
-    assert passed["state"] == "passed"
-    approval = tester.call(train + "/approve", "POST", dict(service_id=upstream, digest=passed["receipt"]["digest"],
-        revision=1, staging_rev=2, production_rev=2, expires_at=instant(45)), 201)
-    blocked = tester.call(rehearse, "POST", poll)
-    assert blocked["state"] == "failed" and blocked["receipt"]["probe"]["missing"] == ["unknown_field"]
-    gates = release.call(train + "/gates")
-    assert [row["service_id"] for row in gates["components"]] == [upstream, downstream]
-    assert [row["ready"] for row in gates["components"]] == [True, False]
-    first, second = gates["components"]
-    assert first["approval"]["id"] == approval["approval_id"]
-    assert second["targets"][0]["receipt"]["digest"] == blocked["receipt"]["digest"]
-
     evidence = Path(os.environ["DELIVERY_TRAIN_ADAPTER_DATA"]).parent
+
+    def open_train(browser, width, who):
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        page.goto(release.origin)
+        form = page.locator("#login")
+        for label, value in (("租户", tenant), ("邮箱", f"{who}@example.test"), ("密码", secret)):
+            form.get_by_label(label).fill(value)
+        form.get_by_role("button", name="登录").press("Enter")
+        page.get_by_role("navigation", name="项目").get_by_role("button", name="dispatch", exact=False).press("Enter")
+        page.get_by_role("button", name="打开发布看板").press("Enter")
+        page.get_by_role("button", name=title, exact=False).press("Enter")
+        return page
+
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        owner = open_train(browser, 1440, "tester")
+        upstream_card = owner.locator(f"#train-service-{upstream}")
+        required = upstream_card.get_by_role("region", name="必签预演证据")
+        signoff = upstream_card.get_by_role("region", name="生产环境签核")
+        expect(required).to_contain_text("cn/stage-1 · 待预演")
+        expect(signoff).to_contain_text("缺少通过的必签预演")
+        with owner.expect_response(lambda response: response.url.endswith(train + "/rehearse") and response.request.method == "POST") as submitted:
+            required.get_by_role("button", name="预演 schema / stage-1").press("Enter")
+        assert submitted.value.ok
+        passed = submitted.value.json()
+        assert passed["state"] == "passed"
+        expect(required).to_contain_text(f"预演 #{passed['rehearsal_id']} · 清单修订 1 · 环境修订 2")
+        signoff.get_by_text("签核 schema", exact=True).first.press("Enter")
+        signoff.get_by_label("签核有效至（UTC）").fill(instant(45)[:16])
+        with owner.expect_response(lambda response: response.url.endswith(train + "/approve") and response.request.method == "POST") as submitted:
+            signoff.get_by_role("button", name="签核 schema", exact=True).press("Enter")
+        assert submitted.value.status == 201
+        approval = submitted.value.json()
+        expect(signoff).to_contain_text(f"签核 #{approval['approval_id']}")
+        owner.close()
+
+        blocked = tester.call(rehearse, "POST", poll)
+        assert blocked["state"] == "failed" and blocked["receipt"]["probe"]["missing"] == ["unknown_field"]
+        gates = release.call(train + "/gates")
+        assert [row["service_id"] for row in gates["components"]] == [upstream, downstream]
+        assert [row["ready"] for row in gates["components"]] == [True, False]
+        first, second = gates["components"]
+        signed = first["approval"]
+        assert signed["id"] == approval["approval_id"] and signed["digest"] == passed["receipt"]["digest"]
+        assert (signed["signed_revision"], signed["staging_rev"], signed["production_rev"]) == (1, 2, 2)
+        assert second["targets"][0]["receipt"]["digest"] == blocked["receipt"]["digest"]
         for width in (1440, 390):
-            page = browser.new_page(viewport={"width": width, "height": 900})
-            page.goto(release.origin)
-            form = page.locator("#login")
-            for label, value in (("租户", tenant), ("邮箱", "release_manager@example.test"), ("密码", secret)):
-                form.get_by_label(label).fill(value)
-            form.get_by_role("button", name="登录").press("Enter")
-            page.get_by_role("navigation", name="项目").get_by_role("button", name="dispatch", exact=False).press("Enter")
-            page.get_by_role("button", name="打开发布看板").press("Enter")
-            page.get_by_role("button", name=title, exact=False).press("Enter")
+            page = open_train(browser, width, "release_manager")
             readiness = page.locator(".train-readiness")
             cards = readiness.locator("article")
             expect(cards).to_have_count(2)
             expect(cards.nth(0)).to_contain_text("schema")
             expect(cards.nth(1)).to_contain_text("billing")
+            snapshot = cards.nth(0).get_by_role("region", name="生产环境签核")
+            expect(snapshot).to_contain_text(f"签核 #{signed['id']} · 签核人 #{signed['approved_by']}")
+            expect(snapshot).to_contain_text("预演环境修订 2 · 生产环境修订 2")
             blocker = readiness.get_by_role("link", name="billing · 预演失败")
             blocker.press("Enter")
             expect(cards.nth(1)).to_be_focused()
             expect(cards.nth(1)).to_contain_text(blocked["receipt"]["digest"])
-            expect(cards.nth(1)).to_contain_text("unknown_field")
+            failed = cards.nth(1).get_by_role("region", name="必签预演证据")
+            expect(failed).to_contain_text(f"预演 #{blocked['rehearsal_id']} · 清单修订 1 · 环境修订 2")
+            expect(failed.get_by_text("unknown_field", exact=False)).to_be_visible()
+            expect(cards.nth(1).get_by_role("region", name="生产环境签核")).to_contain_text("缺少通过的必签预演")
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
             readiness.screenshot(path=evidence / f"two-service-blocker-{width}.png")
             page.close()

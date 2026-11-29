@@ -168,18 +168,45 @@ async function trainDetail(id,services,selectedWave=null) {
     const card=document.createElement('article');
     card.id='train-service-'+c.service_id;
     card.tabIndex=-1;
-    card.append(textNode('h5',services.get(c.service_id)?.name ?? c.code),trainDigest('冻结制品',c.digest),
-      textNode('p',c.approval?'签核 #'+c.approval.id+' · 有效至 '+trainTime(c.approval.expires_at):'待运维签核'));
+    card.append(textNode('h5',services.get(c.service_id)?.name ?? c.code),trainDigest('冻结制品',c.digest));
+    const required=document.createElement('section');
+    required.className='train-required';
+    required.setAttribute('aria-label','必签预演证据');
+    required.append(textNode('h6','必签预演证据'),textNode('p',`${gates.staging.name} · 环境修订 ${gates.staging.environment_rev}`));
+    if (!gates.staging.enabled) required.append(textNode('p','预演连接器待授权'));
+    if (!gates.staging.nodes.length) required.append(textNode('p','缺少预演节点配置'));
     for(const n of gates.staging.nodes) {
       const check=c.targets.find(x=>x.target===n.node);
-      card.append(textNode('p',n.region+'/'+n.node+' · '+({passed:'探针通过',failed:'探针失败',pending:'等待回执'}[check?.state] || '待预演')));
-      if(check?.receipt) card.append(textNode('code',JSON.stringify(check.receipt.probe)));
+      const target=document.createElement('div');
+      target.className='train-required-target';
+      target.append(textNode('p',n.region+'/'+n.node+' · '+({passed:'探针通过',failed:'探针失败',pending:'等待回执'}[check?.state] || '待预演')));
+      if (check) target.append(textNode('p',`预演 #${check.id} · 清单修订 ${check.revision} · 环境修订 ${check.staging_rev}`));
+      if(check?.receipt) {
+        const receipt=document.createElement('details');
+        receipt.open=check.state==='failed';
+        receipt.append(textNode('summary','查看探针回执'),textNode('code',JSON.stringify(check.receipt.probe)));
+        if (check.receipt.observed_digest && check.receipt.observed_digest !== c.digest) {
+          receipt.append(trainDigest('节点读取到的制品',check.receipt.observed_digest));
+        }
+        target.append(receipt);
+      }
       if(t.state==='frozen' && gates.staging.enabled && gates.staging.owner_id===state.actor.account_id && !['passed','failed'].includes(check?.state))
-        card.append(actionButton('预演 '+c.code+' / '+n.node,()=>act('rehearse',{service_id:c.service_id,node:n.node})));
+        target.append(actionButton('预演 '+c.code+' / '+n.node,()=>act('rehearse',{service_id:c.service_id,node:n.node})));
+      required.append(target);
     }
-    if (c.passed && t.state==='frozen' && gates.production.owner_id===state.actor.account_id) card.append(trainEditor('签核 '+c.code,
+    const signoff=document.createElement('section');
+    signoff.className='train-required';
+    signoff.setAttribute('aria-label','生产环境签核');
+    signoff.append(textNode('h6','生产环境签核'),textNode('p',`${gates.production.name} · 环境修订 ${gates.production.environment_rev}`));
+    if (c.approval) {
+      const a=c.approval;
+      signoff.append(textNode('p',`签核 #${a.id} · 签核人 #${a.approved_by} · 有效至 ${trainTime(a.expires_at)}`),
+        textNode('p',`签核时清单修订 ${a.signed_revision} · 制品修订 ${a.pin_revision} · 预演环境修订 ${a.staging_rev} · 生产环境修订 ${a.production_rev}`));
+    } else signoff.append(textNode('p', !c.passed ? '缺少通过的必签预演' : !gates.production.enabled ? '生产连接器待授权' : '待运维签核'));
+    if (c.passed && t.state==='frozen' && gates.production.owner_id===state.actor.account_id) signoff.append(trainEditor('签核 '+c.code,
       [['expires','签核有效至（UTC）','datetime-local']],f=>act('approve',{service_id:c.service_id,digest:c.digest,
         staging_rev:gates.staging.environment_rev,production_rev:gates.production.environment_rev,expires_at:f.get('expires')+':00Z'})));
+    card.append(required,signoff);
     const latest=services.get(c.service_id);
     if(canRegisterTargets() && ['frozen','scheduled'].includes(t.state) && latest?.digest && latest.digest!==c.digest)
       card.append(trainEditor('替换 '+c.code,[['reason','变更原因','text']],f=>act('replace',{service_id:c.service_id,digest:latest.digest,reason:f.get('reason')})));

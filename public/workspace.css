@@ -77,6 +77,10 @@ fieldset { display: grid; gap: .7rem; margin: .7rem 0; border: 1px solid #cdd9e2
 .train-readiness h4, .train-wave-board h4 { margin: .8rem 0 .35rem; }
 .train-readiness h5, .train-wave-board h5 { margin: .35rem 0; font-size: .95rem; }
 .train-blocker { border-inline-start: 3px solid #8c5d1d; padding-inline-start: .65rem; }
+.train-required { margin-block: .75rem; padding: .65rem; border: 1px solid #cbd6df; border-radius: .45rem; overflow-wrap: anywhere; }
+.train-required h6 { margin: 0; font-size: .86rem; }
+.train-required-target { margin-top: .55rem; padding-top: .45rem; border-top: 1px solid #cbd6df; }
+.train-required summary { cursor: pointer; }
 #artifacts { display: grid; }
 #artifacts article { min-width: 0; overflow-wrap: anywhere; }
 #artifacts details, #artifacts .copyable-value { margin: .35rem 0; }

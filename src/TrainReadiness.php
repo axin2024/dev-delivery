@@ -43,7 +43,7 @@ final readonly class TrainReadiness
     {
         [$t,$manifest,$stage,$prod]=$this->context($actor,$project,$id);
         $scope=[$actor->tenantId,$project,$id];
-        $results=$this->store->all('SELECT id,service_id,target,state,operation_key,receipt FROM train_rehearsals
+        $results=$this->store->all('SELECT id,service_id,target,revision,staging_rev,state,operation_key,receipt FROM train_rehearsals
             WHERE tenant_id=? AND project_id=? AND train_id=? AND revision=? AND staging_rev=? ORDER BY id',
             [...$scope,$t['train_rev'],$stage['environment_rev']]);
         $byService=[];
@@ -51,7 +51,8 @@ final readonly class TrainReadiness
             $r['receipt']=$r['receipt']===null?null:json_decode($r['receipt'],true,flags:JSON_THROW_ON_ERROR);
             $byService[$r['service_id']][$r['target']]=$r;
         }
-        $approvals=$this->store->all('SELECT id,service_id,pin_revision,digest,approved_by,expires_at FROM train_component_approvals
+        $approvals=$this->store->all('SELECT id,service_id,signed_revision,pin_revision,staging_rev,production_rev,digest,approved_by,expires_at
+            FROM train_component_approvals
             WHERE tenant_id=? AND project_id=? AND train_id=? AND staging_rev=? AND production_rev=?
             AND expires_at>GREATEST(UTC_TIMESTAMP(6),COALESCE(?,UTC_TIMESTAMP(6))) ORDER BY id DESC',
             [...$scope,$stage['environment_rev'],$prod['environment_rev'],$through]);

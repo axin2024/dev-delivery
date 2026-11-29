@@ -495,6 +495,10 @@
                 <option value="waived">签署具名豁免</option>
               </select></label>
               <label>结论与依据<textarea name="note" maxlength="2000" required></textarea></label>
+              <fieldset id="signoff-evidence">
+                <legend>勾选此标准的验证证据</legend>
+                <div id="signoff-evidence-options"></div>
+              </fieldset>
               <fieldset id="signoff-waiver-fields" hidden disabled>
                 <legend>豁免补验</legend>
                 <label>补验负责人 ID<input name="responsible_id" type="number" min="1" required></label>

@@ -67,6 +67,7 @@ function renderSignoffCriteria() {
     const result = item.decision;
     if (result) {
       section.append(textNode('p', result.signer_name + ' · ' + result.decided_at + ' UTC · ' + result.note));
+      if (result.evidence_result_ids?.length) section.append(textNode('p', signoffEvidenceText(result)));
       if (result.responsible_id) section.append(textNode('p', '补验由 ' + result.responsible_name + ' 负责 · 截止 ' + result.retest_due_on + ' UTC'));
     }
     const actions = document.createElement('div');
@@ -78,15 +79,38 @@ function renderSignoffCriteria() {
   }
 }
 
-function editSignoffCriterion(item) {
+function signoffEvidenceText(decision) {
+  return '已核对结果 ' + decision.evidence_result_ids.map(id => '#' + id).join('、');
+}
+
+async function editSignoffCriterion(item) {
+  const current = signoff.current;
   signoff.criterion = item;
   const editor = $('signoff-decision');
+  editor.hidden = true;
+  const preview = await call(projectPath('/signoffs/') + current.deployment_id + '/report-preview');
+  if (signoff.current !== current || signoff.criterion !== item) return;
+  const standard = preview.content.criteria.find(row => row.criterion_id === item.criterion_id);
+  if (!standard || preview.archived) throw new Error('当前标准的证据已更新，请重新打开生产签收。');
   editor.reset();
-  editor.hidden = false;
+  $('signoff-evidence-options').replaceChildren(...standard.test_results.map(result => {
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.value = result.id;
+    check.checked = item.decision?.evidence_result_ids?.includes(result.id) ?? false;
+    const label = document.createElement('label');
+    label.className = 'option';
+    label.append(check, textNode('span', `结果 #${result.id} · ${result.title} v${result.version} · 报告 #${result.report_id}`));
+    const option = document.createElement('div');
+    option.append(label, actionButton('查看报告 #' + result.report_id + ' 中的结果 #' + result.id,
+      () => viewTestReport(result.report_id)));
+    return option;
+  }));
   editor.elements.decision.value = item.decision?.decision || 'accepted';
   editor.elements.decision.options[2].disabled = !['blocked', 'waived'].includes(item.decision?.decision);
   $('signoff-decision-title').textContent = item.code + ' v' + item.version + ' · ' + item.title;
   updateSignoffWaiver();
+  editor.hidden = false;
   editor.elements.decision.focus();
 }
 
@@ -99,7 +123,8 @@ async function viewSignoffHistory(item) {
   const id = signoff.current.deployment_id;
   return readPage('/signoffs/' + id + '/criteria/' + item.criterion_id, 'signoff-history', row => textNode('p',
     item.code + ' · ' + signoffStatuses[row.decision] + ' · ' + row.signer_name + ' · ' + row.decided_at + ' UTC · ' + row.note
-    + (row.retest_due_on ? ' · 补验 ' + row.responsible_name + ' / ' + row.retest_due_on : '')));
+    + (row.retest_due_on ? ' · 补验 ' + row.responsible_name + ' / ' + row.retest_due_on : '')
+    + (row.evidence_result_ids?.length ? ' · ' + signoffEvidenceText(row) : '')));
 }
 
 async function viewSignoffReport(id) {
@@ -122,6 +147,7 @@ async function viewSignoffReport(id) {
     const article = document.createElement('article');
     article.append(textNode('h3', row.requirement.code + ' / ' + row.code + ' v' + row.version),
       textNode('p', row.title + ' · ' + signoffStatuses[row.status]));
+    if (row.decision?.evidence_result_ids?.length) article.append(textNode('p', signoffEvidenceText(row.decision)));
     if (!row.work_items.length) article.append(textNode('p', '缺少研发任务关联'));
     for (const work of row.work_items) {
       article.append(actionButton('任务 #' + work.id + ' · ' + work.title, () => viewWork(work.id)),
@@ -138,7 +164,13 @@ $('signoff-decision').elements.decision.addEventListener('change', updateSignoff
 form('signoff-decision', async fields => {
   const item = signoff.criterion;
   const id = signoff.current.deployment_id;
+  const evidence = Array.from($('signoff-evidence-options').querySelectorAll('input:checked'), option => Number(option.value));
+  if (fields.decision === 'accepted' && !evidence.length) {
+    $('signoff-evidence-options').querySelector('input')?.focus();
+    throw new Error('请至少勾选一项验证证据。');
+  }
   await call(projectPath('/signoffs/') + id + '/criteria/' + item.criterion_id, 'PUT', {...fields,
-    responsible_id: Number(fields.responsible_id) || null, revision_id: item.revision_id, expected_decision_id: item.decision?.id || null});
+    responsible_id: Number(fields.responsible_id) || null, revision_id: item.revision_id,
+    expected_decision_id: item.decision?.id || null, evidence_result_ids: evidence});
   await Promise.all([viewSignoff(id), readTimeline()]);
 });

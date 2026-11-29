@@ -7,7 +7,7 @@ final readonly class BusinessSignoff
 {
     private const MAX_REPORT_BYTES = 8_388_608;
     private const DECISION_FIELDS = 's.id, s.criterion_id, s.revision_id, s.decision, s.note, s.signer_id, s.signer_name,
-        s.responsible_id, s.responsible_name, s.retest_due_on, s.decided_at';
+        s.responsible_id, s.responsible_name, s.retest_due_on, s.decided_at, s.evidence_result_ids';
 
     private SignoffTrace $trace;
 
@@ -45,11 +45,22 @@ final readonly class BusinessSignoff
         $note = Input::string($input, 'note', 2000);
         $responsible = $decision === 'waived' ? Input::integer($input, 'responsible_id', 1) : null;
         $due = $decision === 'waived' ? Input::date($input, 'retest_due_on') : null;
+        $evidence = null;
+        if (array_key_exists('evidence_result_ids', $input)) {
+            $evidence = Input::list($input, 'evidence_result_ids', 0, 500);
+            foreach ($evidence as $id) {
+                if (!is_int($id) || $id <= 0) {
+                    throw new Problem(422, 'invalid_signoff_evidence');
+                }
+            }
+            $evidence = array_values(array_unique($evidence));
+            sort($evidence, SORT_NUMERIC);
+        }
 
         return $this->store->transaction(function () use (
-            $actor, $project, $deployment, $criterion, $revision, $expected, $decision, $note, $responsible, $due,
+            $actor, $project, $deployment, $criterion, $revision, $expected, $decision, $note, $responsible, $due, $evidence,
         ): array {
-            $this->projects->lockForReview($actor, $project);
+            $authority = $this->projects->lockForReview($actor, $project);
             $target = $this->target($actor, $project, $deployment);
             $this->requireOpen($target);
             $identity = [$actor->tenantId, $project];
@@ -64,6 +75,19 @@ final readonly class BusinessSignoff
             if (($current['id'] ?? null) !== $expected) {
                 throw new Problem(409, 'signoff_decision_changed', ['decision_id' => $current['id'] ?? null]);
             }
+            if ($evidence !== null) {
+                if ($decision === 'accepted' && !$evidence) {
+                    throw new Problem(422, 'signoff_evidence_required');
+                }
+                if ($evidence) {
+                    $details = $this->details($actor, $project, $authority, $target);
+                    $trace = $this->trace->build($actor, $project, $target, $details['criteria']);
+                    $standard = array_column($trace['criteria'], null, 'criterion_id')[$criterion];
+                    if (array_diff($evidence, array_column($standard['test_results'], 'id'))) {
+                        throw new Problem(422, 'signoff_evidence_outside_standard');
+                    }
+                }
+            }
             $responsibleName = null;
             if ($decision === 'waived') {
                 if (!in_array($current['decision'] ?? null, ['blocked', 'waived'], true) || $due < $target['today']) {
@@ -72,11 +96,13 @@ final readonly class BusinessSignoff
                 $responsibleName = $this->projects->participant($actor, $project, $responsible)->name;
             }
             $id = $this->store->insert('INSERT INTO business_signoff_decisions (tenant_id, project_id, deployment_id, criterion_id,
-                revision_id, decision, note, signer_id, signer_name, responsible_id, responsible_name, retest_due_on) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [...$identity, $deployment, $criterion, $revision, $decision, $note, $actor->accountId, $actor->name, $responsible, $responsibleName, $due]);
+                revision_id, decision, note, signer_id, signer_name, responsible_id, responsible_name, retest_due_on, evidence_result_ids)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [...$identity, $deployment, $criterion, $revision, $decision, $note, $actor->accountId, $actor->name,
+                    $responsible, $responsibleName, $due, $evidence === null ? null : SignoffTrace::encode($evidence)]);
             $this->record($actor, $project, $target, 'signoff_' . $decision, ['decision_id' => $id, 'criterion_id' => $criterion,
                 'revision_id' => $revision, 'responsible_id' => $responsible, 'retest_due_on' => $due]);
-            return $this->store->one('SELECT ' . self::DECISION_FIELDS . ' FROM business_signoff_decisions s WHERE s.id=?', [$id]);
+            return self::decodeDecision($this->store->one('SELECT ' . self::DECISION_FIELDS . ' FROM business_signoff_decisions s WHERE s.id=?', [$id]));
         });
     }
 
@@ -87,7 +113,7 @@ final readonly class BusinessSignoff
         $rows = $this->store->all('SELECT ' . self::DECISION_FIELDS . ' FROM business_signoff_decisions s
             WHERE s.tenant_id=? AND s.project_id=? AND s.deployment_id=? AND s.criterion_id=? AND s.id>? ORDER BY s.id LIMIT 51',
             [$actor->tenantId, $project, $deployment, $criterion, $after]);
-        return ['items' => array_slice($rows, 0, 50), 'next_after' => count($rows) > 50 ? $rows[49]['id'] : null];
+        return ['items' => array_map(self::decodeDecision(...), array_slice($rows, 0, 50)), 'next_after' => count($rows) > 50 ? $rows[49]['id'] : null];
     }
 
     public function timeline(Actor $actor, int $project, int $deployment, int $after): array
@@ -201,7 +227,7 @@ final readonly class BusinessSignoff
             $row['requirement'] = json_decode($row['requirement_snapshot'], true, 32, JSON_THROW_ON_ERROR);
             unset($row['requirement_snapshot']);
             $row['status'] = $status;
-            $row['decision'] = $decision;
+            $row['decision'] = $decision === null ? null : self::decodeDecision($decision);
         }
         unset($row);
         $report = $this->report($target);
@@ -211,6 +237,16 @@ final readonly class BusinessSignoff
             'completed_at' => $target['completed_at'], 'current_head_id' => $target['current_head_id'], 'business_signer_id' => $authority['business_signer_id'],
             'can_decide' => !$report && $current && $actor->accountId === $authority['business_signer_id'],
             'blocking_criterion_ids' => $report ? [] : $blocking, 'report' => $report, 'criteria' => $rows];
+    }
+
+    private static function decodeDecision(array $decision): array
+    {
+        if ($decision['evidence_result_ids'] === null) {
+            unset($decision['evidence_result_ids']);
+        } else {
+            $decision['evidence_result_ids'] = json_decode($decision['evidence_result_ids'], true, 32, JSON_THROW_ON_ERROR);
+        }
+        return $decision;
     }
 
     private function encodeReport(array $content): string

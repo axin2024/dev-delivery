@@ -4,10 +4,57 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
+from pathlib import Path
 from threading import Barrier
 
 from release_candidates_http import content
 from testing_http import upload
+
+
+def check_selection_browser(signer, deployment, trace, other, credentials, note):
+    from playwright.sync_api import expect, sync_playwright
+
+    tenant, _, password = credentials
+    selected = trace["test_results"][0]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        for width in (1440, 390):
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.goto(signer.origin)
+            login = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", "business@example.test"), ("密码", password)):
+                login.get_by_label(label).fill(value)
+            login.get_by_role("button", name="登录").press("Enter")
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="ship", exact=False).press("Enter")
+            page.locator("#signoffs").get_by_role("button", name=f"· #{deployment} · 待完成签收").press("Enter")
+            standard = page.locator("#signoff-criteria article").filter(has=page.get_by_role("heading", name=f"/ {trace['code']} v{trace['version']} · 待签收"))
+            standard.get_by_role("button", name="填写业务结论", exact=True).press("Enter")
+            editor = page.locator("#signoff-decision")
+            expect(editor.get_by_label("业务结论")).to_be_focused()
+            page.keyboard.press("Tab")
+            expect(editor.get_by_label("结论与依据")).to_be_focused()
+            page.keyboard.insert_text(note)
+            group = editor.get_by_role("group", name="勾选此标准的验证证据", exact=True)
+            option = group.get_by_role("checkbox", name=f"结果 #{selected['id']} · {selected['title']} v{selected['version']} · 报告 #{selected['report_id']}", exact=True)
+            expect(group.get_by_role("checkbox", name=f"结果 #{other['id']} ·", exact=False)).to_have_count(0)
+            assert group.get_by_role("checkbox").count() == len(trace["test_results"])
+            page.keyboard.press("Tab")
+            expect(option).to_be_focused()
+            page.keyboard.press("Space")
+            expect(option).to_be_checked()
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            editor.screenshot(path=Path(os.environ["DELIVERY_SIGNOFF_BROWSER_EVIDENCE"]) / f"signoff-check-{width}.png")
+            if width == 390:
+                with page.expect_response(lambda response: response.request.method == "PUT" and response.url.endswith(f"/criteria/{trace['criterion_id']}")) as receipt:
+                    editor.get_by_role("button", name="保存业务结论", exact=True).press("Enter")
+                assert receipt.value.ok, receipt.value.text()
+                assert receipt.value.request.post_data_json["evidence_result_ids"] == [selected["id"]]
+                expect(page.locator("#signoff-criteria").get_by_text(f"已核对结果 #{selected['id']}", exact=True)).to_be_visible()
+                signed = receipt.value.json()
+            page.context.close()
+        browser.close()
+    return signed
 
 
 def verify_signoff(base, baseline, plan, previous, production, owner, signer, tester, outside, fixture):
@@ -57,12 +104,23 @@ def verify_signoff(base, baseline, plan, previous, production, owner, signer, te
     assert next(result for result in traces[header["criterion_id"]]["test_results"])["id"] == fixture["retest_id"]
 
     failed_xml = b'<testsuite><testcase name="header"><failure message="After production"/></testcase></testsuite>'
-    upload(tester, f"{base}/test-plans/{plan['id']}/reports", plan, 78, "post-production", failed_xml)
+    later = upload(tester, f"{base}/test-plans/{plan['id']}/reports", plan, 78, "post-production", failed_xml)
     assert not owner.call(f"{base}/candidates/{production['candidate_id']}")["approval_valid"]
     assert signer.call(case + "/report-preview")["content"]["approval"]["result_ids"] == approved_ids
 
-    signed = signer.call(date_url, "PUT", date_decision)
+    date_trace, header_trace = traces[date["criterion_id"]], traces[header["criterion_id"]]
+    chosen, different = date_trace["test_results"][0], header_trace["test_results"][0]
+    assert signer.call(date_url, "PUT", dict(date_decision, evidence_result_ids=[]), 422)["error"] == "signoff_evidence_required"
+    assert signer.call(date_url, "PUT", dict(date_decision, evidence_result_ids=[str(chosen["id"])]), 422)["error"] == "invalid_signoff_evidence"
+    assert signer.call(date_url, "PUT", dict(date_decision, evidence_result_ids=[different["id"]]), 422)["error"] == "signoff_evidence_outside_standard"
+    latest_result = later["results"][0]["id"]
+    assert signer.call(header_url, "PUT", dict(block, evidence_result_ids=[latest_result]), 422)["error"] == "signoff_evidence_outside_standard"
+    if os.getenv("DELIVERY_SIGNOFF_BROWSER_EVIDENCE"):
+        signed = check_selection_browser(signer, production["id"], date_trace, different, fixture["review_login"], date_decision["note"])
+    else:
+        signed = signer.call(date_url, "PUT", dict(date_decision, evidence_result_ids=[chosen["id"], chosen["id"]]))
     assert signed["decision"] == "accepted" and signed["signer_name"] == "business"
+    assert signed["evidence_result_ids"] == [chosen["id"]] and signer.call(date_url)["items"] == [signed]
     assert fixture["peer"].call(date_url, "PUT", date_decision, 409)["details"]["decision_id"] == signed["id"]
     blocked = signer.call(header_url, "PUT", block)
     prior_digest = signer.call(case + "/report-preview")["digest"]
@@ -75,6 +133,9 @@ def verify_signoff(base, baseline, plan, previous, production, owner, signer, te
     assert [row["decision"] for row in signer.call(header_url)["items"]] == ["blocked", "waived"]
     assert signer.call(report, "POST", {"digest": prior_digest}, 409)["error"] == "signoff_preview_changed"
     preview = signer.call(case + "/report-preview")
+    frozen_decisions = {item["criterion_id"]: item["decision"] for item in preview["content"]["criteria"]}
+    assert frozen_decisions[date["criterion_id"]]["evidence_result_ids"] == [chosen["id"]]
+    assert "evidence_result_ids" not in frozen_decisions[header["criterion_id"]]
     assert owner.call(report, "POST", {"digest": preview["digest"]}, 403)["error"] == "project_business_signer_required"
     barrier = Barrier(2)
 

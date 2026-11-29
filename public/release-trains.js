@@ -9,17 +9,8 @@ function trainTime(value) {
 }
 
 function trainDigest(label,value) {
-  const line=document.createElement('p');
-  line.className='train-digest';
-  line.append(textNode('span',label),textNode('code',value ?? '未安装'));
-  if (value && navigator.clipboard) line.append(actionButton('复制摘要',async()=>{
-    await navigator.clipboard.writeText(value);
-    const status=line.querySelector('[role=status]');
-    status.textContent='已复制';
-  }));
-  const status=textNode('span','');
-  status.setAttribute('role','status');
-  line.append(status);
+  const line = copyableValue(label, value);
+  line.classList.add('train-digest');
   return line;
 }
 

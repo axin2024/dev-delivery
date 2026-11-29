@@ -54,9 +54,13 @@ fieldset { display: grid; gap: .7rem; margin: .7rem 0; border: 1px solid #cdd9e2
 .train-readiness h4, .train-wave-board h4 { margin: .8rem 0 .35rem; }
 .train-readiness h5, .train-wave-board h5 { margin: .35rem 0; font-size: .95rem; }
 .train-blocker { border-inline-start: 3px solid #8c5d1d; padding-inline-start: .65rem; }
-.train-digest { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; }
-.train-digest code { min-width: 0; }
-.train-digest button { background: #e8eff8; color: #24466d; padding-block: .3rem; }
+#artifacts { display: grid; }
+#artifacts article { min-width: 0; overflow-wrap: anywhere; }
+#artifacts details, #artifacts .copyable-value { margin: .35rem 0; }
+#candidate-detail { overflow-wrap: anywhere; }
+.copyable-value { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; }
+.copyable-value code { min-width: 0; }
+.copyable-value button { background: #e8eff8; color: #24466d; padding-block: .3rem; }
 .train-waves { display: grid; gap: .6rem; }
 .train-wave-picker { display: flex; flex-wrap: wrap; gap: .45rem; }
 .train-wave-picker:not(:empty) { margin-block: .7rem; }

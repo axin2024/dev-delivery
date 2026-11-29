@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import secrets
 import sys
@@ -32,6 +33,62 @@ def content(client, path, body=None, status=200, *, csrf=True, filename="artifac
             assert response.headers["Content-Disposition"] == f'attachment; filename="{filename}"'
             return response.read()
         return json.load(response)
+
+
+def verify_artifact_copy(origin, tenant, password, artifacts, candidates, evidence):
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        for width in (1440, 390):
+            context = browser.new_context(viewport={"width": width, "height": 900},
+                                          permissions=["clipboard-read", "clipboard-write"])
+            page = context.new_page()
+            page.goto(origin)
+            login = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", "release_manager@example.test"), ("密码", password)):
+                login.get_by_label(label).fill(value)
+            login.get_by_role("button", name="登录").press("Enter")
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="ship", exact=False).press("Enter")
+
+            def check_copy(panel, item):
+                for button, value in (("复制摘要", item["sha256"]),
+                                      ("复制构建版本", f"#{item['build_id']} · {item['provider_run_id']}")):
+                    line = panel.locator(".copyable-value").filter(has=page.get_by_role("button", name=button, exact=True))
+                    expect(line.locator("code")).to_have_text(value)
+                    line.get_by_role("button", name=button, exact=True).press("Enter")
+                    expect(line.get_by_role("status")).to_have_text("已复制")
+                    assert page.evaluate("navigator.clipboard.readText()") == value
+
+            cards = page.locator("#artifacts article")
+            expect(cards).to_have_count(2)
+            for card, item in zip(cards.all(), artifacts):
+                expect(card.locator("summary")).to_contain_text(item["name"])
+                check_copy(card, item)
+            page.locator("#artifacts").screenshot(path=evidence / f"artifact-copy-{width}.png")
+            for candidate, item in zip(candidates, artifacts):
+                page.locator("#candidates").get_by_role("button", name=f"v{candidate['revision']}", exact=False).press("Enter")
+                detail = page.locator("#candidate-detail")
+                expect(detail.get_by_role("heading", name=f"制品 #{item['id']} · {item['name']}")).to_be_visible()
+                check_copy(detail, item)
+            detail.screenshot(path=evidence / f"candidate-copy-{width}.png")
+            if width == 390:
+                page.set_viewport_size({"width": 320, "height": 900})
+                width_status = page.evaluate("""() => ({viewport: innerWidth, page: document.documentElement.scrollWidth,
+                    overflow: Array.from(document.querySelectorAll('body *')).filter(element => element.getBoundingClientRect().right > innerWidth)
+                        .slice(0, 10).map(element => [element.tagName, element.id, element.textContent.trim().slice(0, 110)])})""")
+                assert width_status["page"] == width_status["viewport"], width_status
+                page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: undefined})")
+                digest = detail.locator(".copyable-value").filter(has_text="SHA-256")
+                digest.get_by_role("button", name="复制摘要").press("Enter")
+                expect(digest.get_by_role("status")).to_have_text("已选中文字，请使用系统复制。")
+                assert page.evaluate("window.getSelection().toString()") == artifacts[-1]["sha256"]
+            context.close()
+        browser.close()
+    (evidence / "artifact-copy.json").write_text(json.dumps({"artifacts": artifacts, "candidates": [
+        {"id": row["id"], "revision": row["revision"], "manifest_digest": row["manifest_digest"]} for row in candidates]},
+        indent=2), encoding="utf-8")
+    print("v3 artifact copy: same-name builds, immutable candidate versions and exact clipboard values on desktop and mobile.")
 
 
 def run(origin, peer, after_review=None):
@@ -116,6 +173,7 @@ def run(origin, peer, after_review=None):
     initial = release.call(candidates, "POST", fields, 201)
     assert release_peer.call(candidates, "POST", fields, 201)["id"] == initial["id"]
     assert initial["manifest"]["commit_sha"] == first_commit and initial["manifest"]["test_environment_id"] == staging["id"]
+    assert initial["quality"]["artifact_name"] == "dispatch.bin"
     manifest = json.dumps(initial["manifest"], ensure_ascii=False, separators=(",", ":")).encode()
     assert hashlib.sha256(manifest).hexdigest() == initial["manifest_digest"]
     c1 = f"{candidates}/{initial['id']}"
@@ -164,6 +222,11 @@ def run(origin, peer, after_review=None):
     assert next_one["id"] == retried["id"] and next_one["previous_id"] == initial["id"] and next_one["revision"] == 2
     old = owner.call(c1)
     assert old["state"] == "superseded" and not old["approval_valid"] and old["successor_id"] == next_one["id"]
+    if os.getenv("DELIVERY_ARTIFACT_BROWSER_EVIDENCE"):
+        items = release.call(base + "/artifacts")["items"]
+        assert [row["id"] for row in items] == [artifact1["id"], artifact2["id"]]
+        assert items[0]["sha256"] == hashlib.sha256(h1).hexdigest() and items[1]["sha256"] == hashlib.sha256(h2).hexdigest()
+        verify_artifact_copy(origin, tenant, password, items, [old, next_one], Path(os.environ["DELIVERY_ARTIFACT_BROWSER_EVIDENCE"]))
     approvals = owner.call(c1 + "/approvals")["items"]
     assert len(approvals) == 2 and all(row["revoked_at"] for row in approvals) and approvals[0]["result_ids"] != approvals[1]["result_ids"]
     assert owner.call(c1 + "/timeline")["items"][-1]["action"] == "candidate_superseded"

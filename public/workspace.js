@@ -171,6 +171,32 @@ function actionButton(label, action) {
   return button;
 }
 
+function copyableValue(label, value, action = '复制摘要') {
+  const line = document.createElement('p');
+  line.className = 'copyable-value';
+  const text = textNode('code', value ?? '未安装');
+  line.append(textNode('span', label), text);
+  if (value) {
+    const status = textNode('span', '');
+    status.setAttribute('role', 'status');
+    line.append(actionButton(action, async () => {
+      status.textContent = '';
+      try {
+        await navigator.clipboard.writeText(value);
+        status.textContent = '已复制';
+      } catch {
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        status.textContent = '已选中文字，请使用系统复制。';
+      }
+    }), status);
+  }
+  return line;
+}
+
 function form(id, action) {
   $(id).addEventListener('submit', event => {
     event.preventDefault();

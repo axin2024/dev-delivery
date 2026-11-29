@@ -314,7 +314,8 @@ final readonly class ReleaseCandidates
         $resultIds = array_column($checks['cases'], 'result_id');
         $digest = $ready ? hash('sha256', self::encode([$candidate['manifest_digest'], $resultIds])) : null;
         return ['ready' => $ready, 'artifact_verified' => $artifact['byte_length'] !== null, 'stale_criteria' => $stale,
-            'production_base_current' => $currentBase, 'counts' => $checks['counts'], 'result_ids' => $resultIds, 'digest' => $digest];
+            'artifact_name' => $artifact['name'], 'production_base_current' => $currentBase, 'counts' => $checks['counts'],
+            'result_ids' => $resultIds, 'digest' => $digest];
     }
 
     private function requireReady(array $quality): array

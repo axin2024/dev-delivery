@@ -27,9 +27,11 @@ async function viewCandidate(id) {
   const detail = $('candidate-detail');
   detail.replaceChildren(textNode('h3', '候选 #' + id + '　' + candidate.title),
     textNode('p', candidateStates[candidate.state] + (candidate.approval_valid ? ' · 当前审批有效' : '')),
-    textNode('p', '基线 #' + manifest.baseline_id + ' · 制品 #' + manifest.artifact_id + ' · 预发计划 #' + manifest.test_plan_id),
-    textNode('p', '仓库 #' + manifest.repository_id + ' · ' + manifest.branch + ' · 构建 #' + manifest.build_id + ' · ' + manifest.provider_run_id),
-    textNode('p', '提交 ' + manifest.commit_sha), textNode('p', '制品 SHA-256 ' + manifest.artifact_sha256),
+    textNode('p', '基线 #' + manifest.baseline_id + ' · 预发计划 #' + manifest.test_plan_id),
+    textNode('h4', '制品 #' + manifest.artifact_id + ' · ' + quality.artifact_name),
+    copyableValue('制品 SHA-256', manifest.artifact_sha256),
+    copyableValue('构建版本', '#' + manifest.build_id + ' · ' + manifest.provider_run_id, '复制构建版本'),
+    textNode('p', '仓库 #' + manifest.repository_id + ' · ' + manifest.branch + ' · 提交 ' + manifest.commit_sha),
     textNode('p', '范围清单 SHA-256 ' + candidate.manifest_digest),
     textNode('p', quality.artifact_verified ? '文件摘要已校验' : '待上传制品文件'),
     textNode('p', Object.entries(quality.counts).map(([state, count]) => outcomes[state] + ' ' + count).join(' · ')));

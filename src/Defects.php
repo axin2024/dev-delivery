@@ -112,6 +112,19 @@ final readonly class Defects
         return $defect;
     }
 
+    public function retestedInReport(Actor $actor, int $project, int $report, int $after): array
+    {
+        $this->projects->view($actor, $project);
+        $scope = [$actor->tenantId, $project, $report];
+        if ($this->store->one('SELECT id FROM test_reports WHERE tenant_id=? AND project_id=? AND id=?', $scope) === null) {
+            throw new Problem(404, 'test_report_not_found');
+        }
+        $rows = $this->store->all('SELECT d.id, d.title, d.retest_result_id FROM test_results r JOIN defects d
+            ON (d.tenant_id,d.project_id,d.retest_result_id)=(r.tenant_id,r.project_id,r.id)
+            WHERE r.tenant_id=? AND r.project_id=? AND r.report_id=? AND d.id>? ORDER BY d.id LIMIT 51', [...$scope, $after]);
+        return ['items' => array_slice($rows, 0, 50), 'next_after' => count($rows) > 50 ? $rows[49]['id'] : null];
+    }
+
     public function timeline(Actor $actor, int $project, int $id, int $after): array
     {
         $this->view($actor, $project, $id);

@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import sys
+from pathlib import Path
 from threading import Barrier
 from urllib.error import HTTPError
 from urllib.request import Request
@@ -31,6 +32,41 @@ def upload(client, path, plan, attempt, key, xml, status=201, **overrides):
         assert response.status == status, (response.status, result)
         assert response.headers["Cache-Control"] == "no-store"
         return result
+
+
+def verify_retest_backlink(origin, tenant, password, report, defect, evidence):
+    from playwright.sync_api import expect, sync_playwright
+
+    result_id = defect["retest"]["id"]
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        for width in (1440, 390):
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.goto(origin)
+            login = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", "tester@example.test"), ("密码", password)):
+                login.get_by_label(label).fill(value)
+            login.get_by_role("button", name="登录").press("Enter")
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="reports", exact=False).press("Enter")
+            page.locator("#defects").get_by_role("button", name="Missing date", exact=False).press("Enter")
+            detail = page.locator("#defect-detail")
+            expect(detail.get_by_text(f"结果 #{result_id}", exact=False)).to_be_visible()
+            detail.get_by_role("button", name="查看复测报告").press("Enter")
+            panel = page.locator("#test-report-detail")
+            expect(panel.get_by_role("heading", name=f"报告 #{report['id']}", exact=False)).to_be_focused()
+            panel.get_by_text(f"测试环境 #{report['environment_id']} · qa", exact=True).press("Enter")
+            expect(panel.get_by_text("QA · staging", exact=True)).to_be_visible()
+            expect(panel.get_by_text(f"结果 #{result_id}", exact=True)).to_be_visible()
+            links = panel.get_by_role("region", name="通过复测关闭的缺陷")
+            action = links.get_by_role("button", name=f"结果 #{result_id} · 缺陷 #{defect['id']} Missing date", exact=True)
+            expect(links.get_by_role("button")).to_have_count(1)
+            assert page.evaluate("() => document.documentElement.scrollWidth === innerWidth")
+            panel.screenshot(path=evidence / f"retest-report-{width}.png")
+            action.press("Enter")
+            expect(detail.get_by_role("heading", name="Missing date", exact=False)).to_be_focused()
+            page.close()
+        browser.close()
+    print("FR-04 browser: exact QA environment and passing result link back to the closed defect on desktop and phone.")
 
 
 def run(origin, peer):
@@ -185,6 +221,20 @@ def run(origin, peer):
     closed = tester.call(bug)
     assert closed["failure"]["outcome"] == "failed" and closed["retest"]["outcome"] == "passed"
     assert closed["failure"]["build_id"] != closed["retest"]["build_id"]
+    last_report = f"{base}/test-reports/{last['id']}"
+    assert tester.call(last_report) == last
+    assert (last["environment_id"], last["environment_code"], last["environment_name"], last["environment_stage"]) == (
+        qa["id"], "qa", "QA", "staging")
+    backlinks = last_report + "/retest-defects"
+    assert tester.call(backlinks) == {"items": [dict(id=defect["id"], title="Missing date", retest_result_id=retest)], "next_after": None}
+    assert tester.call(backlinks + f"?after={defect['id']}") == {"items": [], "next_after": None}
+    assert outside.call(backlinks, status=404)["error"] == "project_not_found"
+    wrong_report = tester.call(f"{base}/test-results/{wrong_env}")["report_id"]
+    assert tester.call(f"{base}/test-reports/{wrong_report}")["environment_id"] == other_env["id"]
+    assert tester.call(f"{base}/test-reports/{wrong_report}/retest-defects") == {"items": [], "next_after": None}
+    assert tester.call(initial + "/retest-defects") == {"items": [], "next_after": None}
+    if evidence := os.getenv("DELIVERY_RETEST_BROWSER_EVIDENCE"):
+        verify_retest_backlink(origin, tenant, password, last, closed, Path(evidence))
     assert tester.call(initial) == receipt
     assert [v["version"] for v in tester.call(case_url)["items"]] == [1, 2]
     actions = [row["action"] for row in tester.call(case_url + "/timeline")["items"]]

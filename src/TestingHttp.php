@@ -42,6 +42,7 @@ final readonly class TestingHttp
                 'POST test-plans/report-retries' => [201, $this->evidence->retry($actor, $project, $id, $body)],
                 'POST test-plans/manual' => [201, $this->evidence->manual($actor, $project, $id, $body)],
                 'GET test-reports' => [200, $this->evidence->report($actor, $project, $id)],
+                'GET test-reports/retest-defects' => [200, $this->defects->retestedInReport($actor, $project, $id, $after)],
                 'GET test-reports/xml' => [200, $this->evidence->original($actor, $project, $id)],
                 'GET test-results' => [200, $this->evidence->result($actor, $project, $id)],
                 'GET defects' => [200, $this->defects->view($actor, $project, $id)],

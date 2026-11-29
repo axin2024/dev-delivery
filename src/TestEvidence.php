@@ -67,8 +67,12 @@ final readonly class TestEvidence
         $this->projects->view($actor, $project);
         $identity = [$actor->tenantId, $project, $id];
         $report = $this->store->one('SELECT r.id, r.plan_id, r.source_key, r.attempt, r.format, r.sha256, r.matched_count, r.other_count,
-                r.recorded_by, r.recorded_at, retry.source_report_id AS retry_of_report_id
-            FROM test_reports r LEFT JOIN test_report_retries retry
+                r.recorded_by, r.recorded_at, retry.source_report_id AS retry_of_report_id,
+                e.id AS environment_id, e.code AS environment_code, e.name AS environment_name, e.stage AS environment_stage
+            FROM test_reports r JOIN test_plans p
+                ON (p.tenant_id,p.project_id,p.id)=(r.tenant_id,r.project_id,r.plan_id)
+            JOIN environments e ON (e.tenant_id,e.project_id,e.id)=(p.tenant_id,p.project_id,p.environment_id)
+            LEFT JOIN test_report_retries retry
                 ON (retry.tenant_id,retry.project_id,retry.plan_id,retry.report_id)=(r.tenant_id,r.project_id,r.plan_id,r.id)
             WHERE r.tenant_id=? AND r.project_id=? AND r.id=?', $identity) ?? throw new Problem(404, 'test_report_not_found');
         $report['results'] = $this->store->all('SELECT r.id, r.case_version_id, v.case_id, v.version, v.title, v.junit_class, v.junit_name,

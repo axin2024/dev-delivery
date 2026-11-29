@@ -135,12 +135,28 @@ function readTestReports(id) {
     '第 ' + item.attempt + ' 次 · ' + item.source_key, () => viewTestReport(item.id)));
 }
 
-async function viewTestReport(id) {
-  const report = await call(projectPath('/test-reports/') + id);
+async function viewTestReport(id, focusReport = false) {
+  const project = state.project.id;
+  const path = projectPath('/test-reports/') + id;
+  const defectsPath = path + '/retest-defects';
+  const [report, defects] = await Promise.all([call(path), call(defectsPath)]);
+  if (state.project?.id !== project) return;
   const target = $('test-report-detail');
-  target.replaceChildren(textNode('h3', '报告 #' + id + '　' + report.source_key),
+  const heading = textNode('h3', '报告 #' + id + '　' + report.source_key);
+  heading.tabIndex = -1;
+  const environment = document.createElement('details');
+  environment.append(textNode('summary', '测试环境 #' + report.environment_id + ' · ' + report.environment_code),
+    textNode('p', report.environment_name + ' · ' + report.environment_stage));
+  target.replaceChildren(heading,
     textNode('p', '执行序号 ' + report.attempt + ' · 匹配 ' + report.matched_count + ' · 计划外 ' + report.other_count),
-    textNode('code', report.sha256));
+    environment, textNode('code', report.sha256));
+  if (defects.items.length) {
+    const backlinks = document.createElement('section');
+    backlinks.setAttribute('aria-label', '通过复测关闭的缺陷');
+    backlinks.append(textNode('h4', '通过复测关闭的缺陷'));
+    appendRetestDefects(defectsPath, backlinks, defects);
+    target.append(backlinks);
+  }
   if (report.retry_of_report_id) {
     target.append(actionButton('查看原报告 #' + report.retry_of_report_id, () => viewTestReport(report.retry_of_report_id)));
   }
@@ -201,6 +217,22 @@ async function viewTestReport(id) {
     target.append(textNode('h3', '计划外用例'), junitRejectionRows(report.unmatched_cases));
   }
   if (canTest() && cases.some(result => result.outcome !== 'passed')) target.append(retryButton);
+  if (focusReport) heading.focus();
+}
+
+function appendRetestDefects(path, target, defects) {
+  for (const defect of defects.items) {
+    target.append(actionButton('结果 #' + defect.retest_result_id + ' · 缺陷 #' + defect.id + ' ' + defect.title,
+      () => viewDefect(defect.id, true)));
+  }
+  if (defects.next_after !== null) {
+    const more = actionButton('加载更多关联缺陷', async () => {
+      const next = await call(path + '?after=' + defects.next_after);
+      more.remove();
+      appendRetestDefects(path, target, next);
+    });
+    target.append(more);
+  }
 }
 
 function junitCaseName(result) {
@@ -241,16 +273,21 @@ function readDefects() {
     '#' + item.id + '　' + item.title + ' · ' + defectStates[item.state], () => viewDefect(item.id)));
 }
 
-async function viewDefect(id) {
+async function viewDefect(id, focusDefect = false) {
+  const project = state.project.id;
   const defect = await call(projectPath('/defects/') + id);
+  if (state.project?.id !== project) return;
   testing.defect = defect;
   const target = $('defect-detail');
-  target.replaceChildren(textNode('h3', defect.title + ' · ' + defectStates[defect.state]),
+  const heading = textNode('h3', defect.title + ' · ' + defectStates[defect.state]);
+  heading.tabIndex = -1;
+  target.replaceChildren(heading,
     textNode('p', defect.description), textNode('p', '失败构建 #' + defect.failure.build_id + ' · ' + defect.failure.summary),
     actionButton('查看原失败报告', () => viewTestReport(defect.failure.report_id)));
   if (defect.fix_artifact_id) target.append(textNode('p', '修复制品 #' + defect.fix_artifact_id + ' · 提交者 #' + defect.fixed_by));
-  if (defect.retest) target.append(textNode('p', '复测通过 · 构建 #' + defect.retest.build_id),
-    actionButton('查看复测报告', () => viewTestReport(defect.retest.report_id)));
+  if (defect.retest) target.append(textNode('p', '复测通过 · 结果 #' + defect.retest.id + ' · 构建 #'
+      + defect.retest.build_id + ' · 环境 #' + defect.retest.environment_id),
+    actionButton('查看复测报告', () => viewTestReport(defect.retest.report_id, true)));
   target.append(timelineControl('/defects/' + id + '/timeline'));
   const fix = $('fix-defect');
   const close = $('close-defect');
@@ -258,6 +295,7 @@ async function viewDefect(id) {
   close.reset();
   fix.hidden = defect.state === 'closed' || !state.actor.roles.includes('engineer');
   close.hidden = defect.state !== 'fixed' || !canTest() || defect.fixed_by === state.actor.account_id;
+  if (focusDefect) heading.focus();
 }
 
 function readTesting() {

@@ -28,8 +28,13 @@ function readOperations() {
 }
 
 function readMilestones() {
-  return readPage('/milestones', 'milestones', row => actionButton(row.code + ' · ' + row.title + ' · '
-    + milestonePhases[row.phase] + (row.overdue ? ' · 已逾期' : ''), () => viewMilestone(row.id)));
+  return readPage('/milestones', 'milestones', row => {
+    const button = actionButton(row.code + ' · ' + row.title + ' · ' + milestonePhases[row.phase]
+      + (row.overdue ? ' · 已逾期' : ''), () => viewMilestone(row.id, true));
+    button.setAttribute('aria-controls', 'milestone-detail');
+    if (row.overdue) button.classList.add('overdue-milestone');
+    return button;
+  });
 }
 
 function milestonePath(id) {
@@ -46,28 +51,68 @@ function formatElapsed(milliseconds) {
   return Math.floor(hours / 24) + ' 天 ' + hours % 24 + ' 小时';
 }
 
-function milestoneIntervals(elapsed) {
-  const list = document.createElement('ul');
+function milestoneDate(value, missing) {
+  if (!value) return textNode('span', missing);
+  const time = textNode('time', value.replace('T', ' ') + ' UTC');
+  time.dateTime = value.replace(' ', 'T') + 'Z';
+  return time;
+}
+
+function milestoneIntervals(row) {
+  const list = document.createElement('ol');
+  list.className = 'milestone-intervals';
+  const active = ['deploying', 'deployment_unknown', 'deployment_blocked'].includes(row.phase) ? 'waiting_for_production' : row.phase;
   for (const [key, label] of Object.entries(milestoneWindows)) {
-    const interval = elapsed[key];
-    list.append(textNode('li', label + ' · ' + (interval.start_at ? formatElapsed(interval.elapsed_ms)
-      + (interval.end_at ? '' : ' · 进行中') : '尚未开始')));
+    const interval = row.elapsed[key];
+    const item = document.createElement('li');
+    item.dataset.phase = key;
+    const heading = textNode('h4', label);
+    if (key === active) {
+      item.setAttribute('aria-current', 'step');
+      heading.tabIndex = -1;
+    }
+    const boundaries = document.createElement('dl');
+    const start = textNode('dd', '');
+    start.append(milestoneDate(interval.start_at, '尚未开始'));
+    const end = textNode('dd', '');
+    end.append(milestoneDate(interval.end_at, '尚未结束'));
+    boundaries.append(textNode('dt', '开始'), start, textNode('dt', '结束'), end);
+    item.append(heading, boundaries);
+    if (interval.start_at) item.append(textNode('p', '用时 ' + formatElapsed(interval.elapsed_ms)));
+    list.append(item);
   }
   return list;
 }
 
-async function viewMilestone(id) {
+async function viewMilestone(id, moveFocus = false) {
   const row = await call(projectPath(milestonePath(id)));
   operation.milestone = row;
   const detail = $('milestone-detail');
-  detail.replaceChildren(textNode('h3', row.title + ' · ' + milestonePhases[row.phase]),
-    textNode('p', '计划 ' + row.due_on + ' UTC · ' + row.environment_code + ' · 责任人 ' + row.owner_name + ' (#' + row.owner_id + ')'),
-    milestoneIntervals(row.elapsed));
+  const heading = textNode('h3', row.title + ' · ' + milestonePhases[row.phase]);
+  heading.tabIndex = -1;
+  const start = textNode('p', '周期开始 · 基线冻结 ');
+  start.append(milestoneDate(row.baseline_frozen_at, '尚未冻结'));
+  const end = textNode('p', row.signed_off_at ? '周期结束 · 业务签收 ' : row.replaced_at ? '周期结束 · 生产换版 ' : '周期结束 · ');
+  end.append(milestoneDate(row.signed_off_at ?? row.replaced_at, '尚未结束'));
+  const intervals = milestoneIntervals(row);
+  detail.replaceChildren(heading,
+    textNode('p', '计划交付 ' + row.due_on + ' UTC · ' + row.environment_code + ' · 责任人 ' + row.owner_name + ' (#' + row.owner_id + ')'),
+    start, end);
   if (row.overdue || row.signed_off_late) {
     const alert = textNode('p', row.signed_off_late ? '已逾期签收' : '已逾期 · 当前环节 ' + milestonePhases[row.phase]);
     alert.className = 'alert';
     detail.append(alert);
+    const current = intervals.querySelector('[aria-current] h4');
+    if (row.overdue && current) {
+      const locate = actionButton('定位逾期环节', () => {
+        current.focus();
+        current.scrollIntoView({block: 'center'});
+      });
+      locate.className = 'locate-milestone';
+      detail.append(locate);
+    }
   }
+  detail.append(intervals);
   if (row.signoff_blocking_criterion_ids) {
     detail.append(textNode('p', '待处理标准 ' + row.signoff_blocking_criterion_ids.length + ' 项 · 业务签收人 #' + row.business_signer_id));
   }
@@ -99,13 +144,14 @@ async function viewMilestone(id) {
   fields.baseline_id.value = row.baseline_id;
   fields.candidate_id.value = row.candidate_id ?? '';
   fields.due_on.value = row.due_on;
+  if (moveFocus) heading.focus();
 }
 
 function readMilestoneMetrics(id) {
   return readPage(milestonePath(id) + '/metrics', 'milestone-metrics', snapshot => {
     const section = document.createElement('details');
     section.append(textNode('summary', snapshot.window_end + ' UTC · ' + milestonePhases[snapshot.data.phase]),
-      milestoneIntervals(snapshot.data.elapsed));
+      milestoneIntervals(snapshot.data));
     return section;
   });
 }

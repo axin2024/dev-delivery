@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from project_operations_http import start_milestone, check_waiting, verify_operations
+from project_operations_http import start_milestone, check_waiting, verify_operations, check_milestone_browser
 from release_candidates_http import content, run
 from signoffs_http import verify_signoff
 from testing_http import upload
@@ -181,8 +181,10 @@ def exercise(base, baseline, plans, dev, staging, release, peer, owner, business
                 assert not changed["approval_valid"] and not changed["quality"]["production_base_current"]
 
         check_waiting(base, milestone, prod2, owner, business)
+        check_milestone_browser(business, base, milestone, trace["review_login"], accepted=False)
         archived = verify_signoff(base, baseline, plans[1], prod1, prod2, owner, business, tester, outside, trace)
         verify_operations(base, baseline, milestone, prod2, owner, business, trace)
+        check_milestone_browser(business, base, milestone, trace["review_login"], accepted=True)
         request = dict(environment_id=prod["id"], expected_head_id=prod2["id"], request_key="rollback/old-export",
                        reason="Restore the earlier approved export", artifact_sha256=prod1["artifact_sha256"])
         rollback_path = f"{endpoint}/{prod2['id']}/rollback"

@@ -42,6 +42,59 @@ def check_waiting(base, milestone, deployment, owner, business):
     assert owner.call(path, "PUT", rebind, 409)["error"] == "milestone_release_started"
 
 
+def check_milestone_browser(business, base, milestone, credentials, *, accepted):
+    evidence = os.getenv("DELIVERY_MILESTONE_BROWSER_EVIDENCE")
+    if not evidence:
+        return
+    from playwright.sync_api import expect, sync_playwright
+
+    tenant, _, password = credentials
+    row = business.call(f"{base}/milestones/{milestone['id']}")
+    snapshot = business.call(f"{base}/milestones/{milestone['id']}/metrics")["items"][0]
+    waiting = row["elapsed"]["waiting_for_signoff"]
+    phase = "已签收" if accepted else "等待业务签收"
+    status = "accepted" if accepted else "overdue"
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel=os.getenv("DELIVERY_BROWSER_CHANNEL", "chrome"))
+        for width in (1440, 390):
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.goto(business.origin)
+            login = page.locator("#login")
+            for label, value in (("租户", tenant), ("邮箱", "business@example.test"), ("密码", password)):
+                login.get_by_label(label).fill(value)
+            login.get_by_role("button", name="登录").press("Enter")
+            page.get_by_role("navigation", name="项目").get_by_role("button", name="ship", exact=False).press("Enter")
+            milestones = page.locator("#milestones")
+            label = f"export-rollout · Dispatch delivery · {phase}" + ("" if accepted else " · 已逾期")
+            milestones.get_by_role("button", name=label, exact=True).press("Enter")
+            detail = page.locator("#milestone-detail")
+            expect(detail.get_by_role("heading", name=f"Dispatch delivery · {phase}", exact=True)).to_be_focused()
+            expect(detail.get_by_text(f"周期开始 · 基线冻结 {row['baseline_frozen_at']} UTC", exact=True)).to_be_visible()
+            stage = detail.locator('[data-phase="waiting_for_signoff"]')
+            expect(stage.locator("time").first).to_have_text(waiting["start_at"] + " UTC")
+            if accepted:
+                expect(detail.get_by_text(f"周期结束 · 业务签收 {row['signed_off_at']} UTC", exact=True)).to_be_visible()
+                expect(stage.locator("time").last).to_have_text(waiting["end_at"] + " UTC")
+                expect(detail.get_by_text("已逾期签收", exact=True)).to_be_visible()
+                expect(detail.get_by_role("button", name="定位逾期环节")).to_have_count(0)
+            else:
+                expect(detail.get_by_text("周期结束 · 尚未结束", exact=True)).to_be_visible()
+                detail.get_by_role("button", name="定位逾期环节").press("Enter")
+                expect(stage.get_by_role("heading", name="等待业务签收")).to_be_focused()
+                expect(stage).to_have_attribute("aria-current", "step")
+                expect(stage.get_by_text("尚未结束", exact=True)).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            detail.screenshot(path=Path(evidence) / f"milestone-{status}-{width}.png")
+            if accepted:
+                detail.get_by_role("button", name="查看周期快照").press("Enter")
+                saved = page.locator("#milestone-metrics details").filter(has_text=snapshot["window_end"])
+                saved.locator("summary").press("Enter")
+                expect(saved.locator('[data-phase="waiting_for_signoff"]').get_by_text("尚未结束", exact=True)).to_be_visible()
+            page.close()
+        browser.close()
+    print(f"FR-08 browser: {status} milestone dates and selected phase verified on desktop and phone.")
+
+
 def verify_operations(base, baseline, milestone, deployment, owner, business, fixture):
     path = f"{base}/milestones/{milestone['id']}"
     accepted = business.call(path)

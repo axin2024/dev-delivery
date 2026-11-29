@@ -42,6 +42,14 @@ article p, #project-charter { white-space: pre-wrap; overflow-wrap: anywhere; }
 code { overflow-wrap: anywhere; }
 fieldset { display: grid; gap: .7rem; margin: .7rem 0; border: 1px solid #cdd9e2; border-radius: .35rem; }
 .alert { color: #7d2026; }
+#milestones .overdue-milestone, .locate-milestone { background: #ffe7e5; color: #7d2026; }
+.milestone-intervals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .6rem; list-style: none; padding: 0; }
+.milestone-intervals li { border: 1px solid #dce5ec; border-radius: .35rem; padding: .55rem .7rem; overflow-wrap: anywhere; }
+.milestone-intervals li[aria-current="step"] { border-inline-start: 3px solid #28568b; background: #f5f8fc; }
+.milestone-intervals h4, .milestone-intervals p { margin: .25rem 0; }
+.milestone-intervals dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .2rem .5rem; margin: .4rem 0; }
+.milestone-intervals dd { margin: 0; font-variant-numeric: tabular-nums; }
+#milestone-detail :is(h3, h4):focus-visible { outline: 3px solid #28568b; outline-offset: 3px; }
 #work-detail, #sprint-detail, #change-detail { margin-top: .75rem; }
 .panel details { margin: .75rem 0; }
 .calendar-month { display: flex; flex-wrap: wrap; gap: .55rem; align-items: end; margin-block-end: .9rem; }

@@ -76,6 +76,19 @@ jobs:
           for test in baselines planning git_delivery testing deployments capacity release_trains; do
             python3 "tests/${test}_http.py" http://127.0.0.1:8080 http://127.0.0.1:8081
           done
+          export DELIVERY_LEGACY_ADAPTER_URL="$DELIVERY_TRAIN_ADAPTER_URL"
+          export DELIVERY_TRAIN_ADAPTER_URL=http://127.0.0.1:8099
+          export DELIVERY_TRAIN_METRICS_URL=http://127.0.0.1:8099
+          export DELIVERY_TRAIN_METRICS_TOKEN="$(openssl rand -hex 32)"
+          export DELIVERY_CANARY_EVIDENCE="$RUNNER_TEMP/train-evidence"
+          php -S 127.0.0.1:8082 -t public public/index.php > /tmp/delivery-canary-main.log 2>&1 &
+          canary_primary=$!
+          php -S 127.0.0.1:8083 -t public public/index.php > /tmp/delivery-canary-peer.log 2>&1 &
+          canary_peer=$!
+          trap 'kill "$primary" "$peer" "$node_pid" "$canary_primary" "$canary_peer" 2>/dev/null || true' EXIT
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8082/healthz
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8083/healthz
+          python3 -B tests/ci_canary_http.py http://127.0.0.1:8082 http://127.0.0.1:8083
       - name: Save rollout receipts and latency samples
         uses: actions/upload-artifact@v4
         if: always()
@@ -86,7 +99,7 @@ jobs:
             ${{ runner.temp }}/train-evidence/*.png
       - name: Print server logs on failure
         if: failure()
-        run: tail -n 80 /tmp/delivery-{main,peer}.log
+        run: tail -n 80 /tmp/delivery-*.log
 
   compose:
     runs-on: ubuntu-latest

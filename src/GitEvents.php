@@ -100,6 +100,14 @@ final readonly class GitEvents
             'build.updated' => $this->build($repository, $data),
             'merge.updated' => $this->merge($repository, $data),
         };
+        if ($type === 'build.updated' && array_key_exists('ci_evidence', $data)) {
+            if ($author !== null) throw new Problem(403, 'signed_ci_evidence_required');
+            if (!is_array($data['ci_evidence']) || $result['status'] !== 'passed' || $result['state'] === 'ignored_older_status') {
+                throw new Problem(422, 'invalid_ci_evidence');
+            }
+            ReleaseConnections::ingest($this->store, $result['build_id'], $event, $data['ci_evidence']);
+            $result['ci_verified'] = true;
+        }
         $receipt = ['event_id' => $event, 'type' => $type, 'repository_id' => $repository['id']] + $result;
         $this->store->execute('INSERT INTO git_events (tenant_id, project_id, repository_id, external_id,
             type, payload_digest, imported_by, receipt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',

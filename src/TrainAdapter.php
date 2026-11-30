@@ -5,11 +5,24 @@ namespace DevDelivery;
 
 final class TrainAdapter
 {
-    public function call(string $operation,array $payload): array
+    private static function settings(string $channel): array
     {
-        $base=getenv('DELIVERY_TRAIN_ADAPTER_URL');
-        $token=getenv('DELIVERY_TRAIN_ADAPTER_TOKEN');
-        if (!$base || !$token || strlen($token)<32 || preg_match('/[\r\n]/',$token)) {
+        $prefix = $channel === 'metrics' ? 'DELIVERY_TRAIN_METRICS_' : 'DELIVERY_TRAIN_ADAPTER_';
+        $url = getenv($prefix . 'URL');
+        $token = getenv($prefix . 'TOKEN');
+        return [$url, $token];
+    }
+
+    public static function configured(string $channel = 'deploy'): bool
+    {
+        [$url, $token] = self::settings($channel);
+        return is_string($url) && $url !== '' && is_string($token) && strlen($token) >= 32 && !preg_match('/[\r\n]/', $token);
+    }
+
+    public function call(string $operation,array $payload,string $channel='deploy'): array
+    {
+        [$base,$token]=self::settings($channel);
+        if (!self::configured($channel)) {
             throw new Problem(503,'train_adapter_unconfigured');
         }
         $context=stream_context_create(['http'=>['method'=>'POST','timeout'=>5,'follow_location'=>0,'ignore_errors'=>true,

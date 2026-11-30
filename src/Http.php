@@ -82,6 +82,19 @@ final class Http
                     'POST' => [201, $accounts->create($actor, $input)->view()],
                     default => throw new Problem(405, 'method_not_allowed'),
                 };
+            } elseif (preg_match('~\A/api/projects/([1-9][0-9]{0,17})/release-trains/([1-9][0-9]{0,17})/canary(?:/(preview|approve|advance|refresh|recover))?\z~', $path, $m)) {
+                $canary = new TrainCanary($store, $projects, $audit);
+                $project = (int) $m[1];
+                $train = (int) $m[2];
+                [$status, $result] = match ([$method, $m[3] ?? '']) {
+                    ['GET', ''] => [200, $canary->detail($actor, $project, $train)],
+                    ['POST', 'preview'] => [201, $canary->preview($actor, $project, $train, $input)],
+                    ['POST', 'approve'] => [201, $canary->approve($actor, $project, $train, $input)],
+                    ['POST', 'advance'] => [202, $canary->advance($actor, $project, $train, $input)],
+                    ['POST', 'refresh'] => [200, (new CanaryWorker($store, $projects, $audit))->authorizedStep($actor, $project, $train)],
+                    ['POST', 'recover'] => [202, $canary->recover($actor, $project, $train, $input)],
+                    default => throw new Problem(405, 'method_not_allowed'),
+                };
             } elseif (preg_match('~\A/api/projects/([1-9][0-9]{0,17})/release-trains/([1-9][0-9]{0,17})/executions/([1-9][0-9]{0,17})/handover\z~',$path,$m)) {
                 if ($method!=='POST') throw new Problem(405,'method_not_allowed');
                 $result=(new TrainExecution($store,$projects,$audit))->handover($actor,(int)$m[1],(int)$m[2],(int)$m[3],$input);
@@ -145,6 +158,13 @@ final class Http
                     ['POST',false,'approve'] => [201,$readiness->approve($actor,$project,$id,$input)],
                     ['POST',false,'window'] => [201,$readiness->book($actor,$project,$id,$input)],
                     default => throw new Problem(405,'method_not_allowed'),
+                };
+            } elseif (preg_match('~\A/api/projects/([1-9][0-9]{0,17})/release-services/([1-9][0-9]{0,17})/connection\z~', $path, $m)) {
+                $connections = new ReleaseConnections($store, $projects, $audit);
+                [$status, $result] = match ($method) {
+                    'GET' => [200, $connections->read($actor, (int) $m[1], (int) $m[2])],
+                    'PUT' => [200, $connections->configure($actor, (int) $m[1], (int) $m[2], $input)],
+                    default => throw new Problem(405, 'method_not_allowed'),
                 };
             } elseif (preg_match('~\A/api/projects/([1-9][0-9]{0,17})/release-services(?:/([1-9][0-9]{0,17})(?:/(dependencies|pin))?)?\z~', $path, $m)) {
                 $catalog = new ReleaseServices($store,$projects,$audit);

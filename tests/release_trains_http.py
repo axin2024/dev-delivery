@@ -185,12 +185,15 @@ def verify_train_calendar(release, tenant, secret, booked, conflicting, window, 
             calendar.locator("summary").press("Enter")
             month = calendar.get_by_label("日历月份（UTC）")
             month.fill(window["starts_at"][:7])
-            calendar.get_by_role("button", name="查看月份", exact=True).press("Enter")
+            search = calendar.get_by_role("button", name="查看月份", exact=True)
+            with page.expect_response(lambda response: "/release-train-calendar?" in response.url):
+                search.press("Enter")
+            expect(search).to_be_enabled()
             booked_row = calendar.locator(f"[data-window-id='{collision['window_id']}']")
             expect(booked_row).to_contain_text(booked_title)
             expect(booked_row).to_contain_text(collision["environment_name"])
             expect(booked_row).to_contain_text("清单修订 1")
-            booked_row.scroll_into_view_if_needed()
+            expect(booked_row).to_be_visible()
             page.screenshot(path=evidence / f"window-calendar-{width}.png")
             booked_row.press("Enter")
             detail = page.locator("#train-detail")
@@ -199,6 +202,7 @@ def verify_train_calendar(release, tenant, secret, booked, conflicting, window, 
             page.locator("#train-list").get_by_role("button", name=conflicting_title, exact=False).press("Enter")
             editor = detail.locator("details").filter(has_text="预约生产窗口")
             editor.locator("summary").press("Enter")
+            expect(page.locator("main")).to_have_attribute("aria-busy", "false")
             for key, label in (("starts_at", "开始（UTC）"), ("ends_at", "结束（UTC）")):
                 editor.get_by_label(label).fill(window[key][:16])
             with page.expect_response(lambda response: response.url.endswith(conflicting + "/window") and response.request.method == "POST") as failed:

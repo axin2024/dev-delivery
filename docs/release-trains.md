@@ -43,6 +43,33 @@ php bin/delivery.php train-worker
 {"protocol":1,"name":"schema","release":2,"add_fields":["billing_code"],"requires":["billing_code"],"forbids":[]}
 ```
 
+## CI 制品与实测灰度
+
+服务负责人在发布看板的“服务连接”中登记 CI 来源、部署标识、指标标识和必过检查。仓库的 [签名事件连接器](../bin/send-git-event.php) 用自身密钥发送 `build.updated`，在通过的构建事件 `data` 中附带以下结构。
+
+```json
+{
+  "ci_evidence": {
+    "source": "github-actions",
+    "checks": [{"name": "test", "status": "passed"}, {"name": "provenance", "status": "passed"}],
+    "artifact_digests": ["<64 位十六进制 SHA-256>"]
+  }
+}
+```
+
+上传制品原文件后，系统对照签名事件中的仓库、提交、运行编号与摘要，再验算存储字节。发布经理按原流程完成预演和预约，在“灰度发布与实测门禁”预览流量阶梯、实际基线、指标时限和恢复授权。生产环境负责人签核该策略摘要；后续变更须用新策略重新签核。启动灰度后，`train-worker` 执行并回读，值班工程师也可在详情读取实测指标。连续达标后由发布经理推进，连续超标时暂停并按获批方式恢复。
+
+部署端使用 `DELIVERY_TRAIN_ADAPTER_URL` 和 `DELIVERY_TRAIN_ADAPTER_TOKEN`。指标端使用独立的 `DELIVERY_TRAIN_METRICS_URL` 和 `DELIVERY_TRAIN_METRICS_TOKEN`。两端均接收带 Bearer 令牌的 JSON POST，用 `scope`（租户:项目:生产环境）、`service` 和 `deployment_key` 校验目标。
+
+| 路径 | 处理与回执 |
+| --- | --- |
+| `canary-current` | 独立读取当前环境。返回请求目标、`deployment_id`、最近一次 `operation`、候选和稳定摘要 `candidate_digest` / `baseline_digest`、实际候选流量 `traffic_bps`、两版本的 `candidate_replicas` / `baseline_replicas` |
+| `canary-apply` / `canary-restore` | 按 `expected` 对照当前部署标识、操作号、摘要和流量，再提交 `desired`。部署端需核验 `content_base64` 的摘要，恢复端切回已保留的稳定版本。按 `operation` 持久去重并返回实际部署回执 |
+| `canary-result` | 按原操作号和目标查单，原样返回目标和操作号，以及布尔 `found`。已执行时附带持久化的 `receipt` |
+| `canary-windows` | 按目标、`metric_key`、部署标识、两个摘要、流量及 `wave` 返回 `windows`。每行回传这些字段和整秒 UTC 的 `start` / `end`，分别汇报 `candidate` 与 `baseline` 的 `requests` 和 `errors`。请求附有最早观测时间 `after` 和窗口长度 `window_seconds` |
+
+保留连续、互不重叠的已完成窗口，让重试返回同一时间范围的同一份计数。操作超时后执行进程使用相同键查单；恢复须回读稳定摘要、0% 候选流量和实际副本。可通过 `php bin/delivery.php train-canary-step POLICY_ID` 单步核对，验收使用[回环测试接收器](../tests/canary_fixture.py)和[签名、放量、回退用例](../tests/ci_canary_http.py)。
+
 ## 停止试点与恢复备份
 
 `php bin/delivery.php train-pilot harbor drain` 关闭新列车及新波次受理。保留执行进程，使用 `php bin/delivery.php train-pilot harbor pending` 导出待完成、回执未知或失败的操作。处理完待办，再停止 Web、执行进程及节点写入，对 MySQL 作一致性备份，同时保存节点数据卷与密钥配置。

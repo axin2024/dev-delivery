@@ -101,6 +101,11 @@ final readonly class ReleaseServices
                 if ($pin['status'] !== 'passed' || $pin['repository_id'] !== $service['repository_id'] || $pin['byte_length'] === null || !hash_equals($pin['sha256'],$digest)) {
                     throw new Problem(409,'service_artifact_mismatch');
                 }
+                $connections = new ReleaseConnections($this->store, $this->projects, $this->audit);
+                $connection = $connections->connection($id);
+                if ($connection !== null) {
+                    $connections->proof($actor->tenantId, $project, $artifact, $connection);
+                }
                 $this->store->execute('UPDATE release_services SET artifact_id=?,signed_by=?,signed_at=UTC_TIMESTAMP(6),revision=revision+1
                     WHERE tenant_id=? AND project_id=? AND id=?',[$artifact,$actor->accountId,...$scope]);
             } else {

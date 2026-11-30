@@ -77,6 +77,7 @@ final readonly class TrainExecution
             if (!$actor->has('release_manager') && $actor->accountId!==$env['owner_id']) {
                 throw new Problem(403,'release_operator_required');
             }
+            TrainCanary::ensureLegacyMode($this->store,$train,$t['train_rev']);
             if ($resume?$t['state']!=='paused':!in_array($t['state'],['running','scheduled'],true)) {
                 throw new Problem(409,'invalid_control_state');
             }

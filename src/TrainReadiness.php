@@ -194,6 +194,7 @@ final readonly class TrainReadiness
         return $this->store->transaction(function () use ($actor,$project,$id,$body) {
             $this->projects->lockForRelease($actor,$project);
             [$t,,,$production]=$this->context($actor,$project,$id,Input::integer($body,'revision',1));
+            TrainCanary::environmentFence($this->store,$actor->tenantId,$project,$t['production_id'],$id);
             $start=self::instant($body,'starts_at');
             $end=self::instant($body,'ends_at');
             if ($start>=$end || $end<=gmdate('Y-m-d H:i:s')) {

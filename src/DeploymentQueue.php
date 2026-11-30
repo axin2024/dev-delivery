@@ -35,6 +35,7 @@ final readonly class DeploymentQueue
                 }
                 return $this->view($actor, $project, $existing['id']);
             }
+            if ($env['stage'] === 'production') TrainCanary::environmentFence($this->store, $actor->tenantId, $project, $environmentId);
             if ($this->head($actor->tenantId, $project, $environmentId) !== $headId) {
                 throw new Problem(409, 'environment_head_changed');
             }

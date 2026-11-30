@@ -163,6 +163,7 @@ async function trainBoard(selected, selectedService) {
     const parents = s.upstream_ids.map(k => byId.get(k).name).join('、');
     card.append(title,textNode('p','负责人 #'+s.owner_id+' · '+(parents?'依赖 '+parents:'可先发布')));
     card.append(s.digest ? trainDigest('制品 SHA-256', s.digest) : textNode('p', '待负责人签名'));
+    card.append(actionButton('查看服务连接', () => trainServiceConnection(base+'/'+id+'/connection', card, s)));
     cards.set(id, {card, button, relation});
     if (s.owner_id === state.actor.account_id) {
       const update = async (action, body) => {
@@ -242,7 +243,7 @@ async function trainDetail(id,services,selectedWave=null) {
     if(canRegisterTargets()) detail.append(actionButton('封板并生成清单',()=>act('freeze',{})));
     return;
   }
-  const gates=await call(path+'/gates');
+  const [gates,canary]=await Promise.all([call(path+'/gates'),call(path+'/canary')]);
   detail.append(textNode('p','生产环境 '+gates.production.name+' · 环境修订 '+gates.production.environment_rev));
   const waves=document.createElement('section');
   waves.className='train-wave-board';
@@ -334,7 +335,119 @@ async function trainDetail(id,services,selectedWave=null) {
     editor.querySelector('form').append(conflict);
     readiness.append(editor);
   }
-  await trainWaveBoard(waves,path,t,gates,services,selectedWave,wave=>trainDetail(id,services,wave));
+  trainCanaryBoard(waves,path,t,gates,services,canary,()=>trainDetail(id,services));
+  if (!canary.plan) await trainWaveBoard(waves,path,t,gates,services,selectedWave,wave=>trainDetail(id,services,wave));
+}
+
+async function trainServiceConnection(path, card, service) {
+  const current = await call(path);
+  const config = current.connection;
+  const panel = document.createElement('section');
+  panel.className = 'train-service-connection';
+  panel.append(textNode('h5','服务连接'),textNode('p',
+    `部署连接 ${current.deploy==='configured'?'已配置':'未配置'} · 指标连接 ${current.metrics==='configured'?'已配置':'未配置'}`));
+  if (config) panel.append(textNode('p',`修订 ${config.revision} · CI ${config.ci_source} · 部署 ${config.deployment_key} · 指标 ${config.metric_key}`),
+    textNode('p','必过检查 '+config.required_checks.join('、')));
+  if (service.owner_id===state.actor.account_id) {
+    const fields=[['ci_source','CI 来源','text'],['deployment_key','部署标识','text'],['metric_key','指标标识','text'],
+      ['required_checks','必过检查（每行一个）','textarea']];
+    const editor=trainEditor('保存服务连接',fields,async data=>{
+      const values=Object.fromEntries(data);
+      values.required_checks=values.required_checks.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+      await call(path,'PUT',{revision:config?.revision ?? 0,...values});
+      await trainServiceConnection(path,card,service);
+    });
+    if (config) for (const [name] of fields) editor.querySelector('[name='+name+']').value=
+      Array.isArray(config[name]) ? config[name].join('\n') : config[name];
+    panel.append(editor);
+  }
+  const previous=card.querySelector('.train-service-connection');
+  if (previous) previous.replaceWith(panel);
+  else card.append(panel);
+}
+
+function trainCanaryBoard(root,path,train,gates,services,data,draw) {
+  const {plan,draft,actions,windows,versions}=data;
+  const panel=document.createElement('section');
+  panel.className='train-canary-board';
+  panel.append(textNode('h4','灰度发布与实测门禁'));
+  root.append(panel);
+  const active=plan ?? draft;
+  const owner=gates.production.owner_id===state.actor.account_id;
+  const manager=canRegisterTargets();
+  const allowed=manager && ['frozen','scheduled'].includes(train.state) && (!plan || plan.state==='approved');
+  const act=async (command,input)=>{await call(path+'/canary/'+command,'POST',input);await draw();};
+  const key=p=>({policy_revision:p.policy_revision,policy_digest:p.policy_digest});
+  if (allowed) {
+    const fields=[['traffic','流量阶梯（百分比，逗号分隔）','text'],['window_seconds','窗口秒数','number'],
+      ['max_delay_seconds','指标最晚到达秒数','number'],['min_requests','每窗口最少候选请求','number'],
+      ['max_error_bps','候选错误率上限（基点）','number'],['consecutive_windows','连续窗口数','number'],
+      ['automatic_restore','超标后恢复方式','select',[[1,'自动恢复'],[0,'由环境负责人恢复']]]];
+    const editor=trainEditor('预览灰度策略',fields,data=>{
+      const terms=Object.fromEntries(fields.slice(1,-1).map(([name])=>[name,Number(data.get(name))]));
+      return act('preview',{...terms,revision:train.train_rev,previous_policy_revision:versions[0]?.policy_revision ?? 0,
+        traffic_waves:data.get('traffic').split(',').map(n=>Math.round(Number(n)*100)),automatic_restore:data.get('automatic_restore')==='1'});
+    });
+    for (const [name,value] of Object.entries({traffic:'10,100',window_seconds:60,max_delay_seconds:180,min_requests:100,
+      max_error_bps:200,consecutive_windows:2})) editor.querySelector('[name='+name+']').value=value;
+    editor.querySelector('[name=max_error_bps]').min='0';
+    panel.append(editor);
+  }
+  if (!active) return;
+  const names={draft:'待签核',approved:'已签核',running:'观测中',recovering:'恢复核对中',recovered:'已核实恢复',
+    blocked:'已阻断',completed:'已通过'};
+  const reasons={deployment_pending:'等待实际部署回读',healthy_windows:'连续有效窗口达标',error_threshold_exceeded:'连续窗口超过错误率上限',
+    waiting_for_windows:'等候有效指标',candidate_sample_too_low:'候选样本不足',metrics_arrived_late:'指标已过时',
+    metric_identity_mismatch:'指标与部署范围不匹配',deployment_readback_changed:'实际部署已变化',metric_source_unavailable:'指标连接不可用',
+    observing_consecutive_windows:'等候连续窗口',metric_window_gap:'观测窗口不连续'};
+  const serviceName=id=>services.get(id)?.name ?? '服务 #'+id;
+  for (const entry of [plan,draft].filter(Boolean)) {
+    const terms=entry.policy;
+    const summary=document.createElement('article');
+    summary.dataset.canaryState=entry.state;
+    summary.append(textNode('h5',`策略 ${entry.policy_revision} · ${names[entry.state] ?? entry.state}`),
+      trainDigest('策略 SHA-256',entry.policy_digest),
+      textNode('p',`流量 ${terms.traffic_waves.map(x=>x/100+'%').join(' → ')} · 每 ${terms.window_seconds} 秒至少 ${terms.min_requests} 次候选请求 · ${terms.consecutive_windows} 个连续窗口 · 错误率上限 ${terms.max_error_bps/100}%`),
+      textNode('p',`环境修订 ${entry.production_rev} · 逾期上限 ${terms.max_delay_seconds} 秒 · ${terms.automatic_restore?'超标自动恢复':'环境负责人发起恢复'}`));
+    if (entry.current_wave) summary.append(textNode('p',`波次 ${entry.current_wave} · ${reasons[entry.reason] ?? entry.reason ?? names[entry.state]}`));
+    for (const component of terms.components) summary.append(textNode('h6',serviceName(component.service_id)),
+      textNode('p',`CI ${component.build.source} · ${component.build.provider_repository_id} · ${component.build.provider_run_id}`),
+      trainDigest('构建提交',component.build.commit_sha),trainDigest('候选 B',component.build.digest),trainDigest('稳定 A',component.healthy_digest));
+    if (entry.state==='draft' && owner) summary.append(actionButton('签核此灰度策略',()=>act('approve',key(entry))));
+    if (entry.state==='approved' && manager && train.state==='scheduled')
+      summary.append(actionButton('开始灰度波次 1',()=>act('advance',{...key(entry),wave:1})));
+    if (entry.state==='running' && (manager || owner))
+      summary.append(actionButton('读取实测指标',()=>act('refresh',key(entry))));
+    if (entry.state==='running' && entry.gate==='allowed' && manager && entry.current_wave < terms.traffic_waves.length)
+      summary.append(actionButton('推进灰度波次 '+(entry.current_wave+1),()=>act('advance',{...key(entry),wave:entry.current_wave+1})));
+    if (entry.state==='blocked' && entry.reason==='error_threshold_exceeded' && owner)
+      summary.append(actionButton('恢复稳定版本 A',()=>act('recover',key(entry))));
+    panel.append(summary);
+  }
+  if (actions.length) {
+    const evidence=document.createElement('details');
+    evidence.open=true;
+    evidence.append(textNode('summary','实际部署回读'));
+    for (const action of actions) {
+      const actual=action.receipt?.observed;
+      evidence.append(textNode('p',`${serviceName(action.service_id)} · 波次 ${action.wave} · ${action.kind==='restore'?'恢复':'部署'} · ${actual?`B ${actual.traffic_bps/100}% / A ${(10000-actual.traffic_bps)/100}%，副本 ${actual.candidate_replicas}/${actual.baseline_replicas}`:action.state}`),
+        trainDigest('操作键',action.operation_key));
+      if (actual) evidence.append(textNode('p',`部署 ${actual.deployment_id} · 回读 ${trainTime(action.verified_at)}`));
+    }
+    panel.append(evidence);
+  }
+  if (windows.length) {
+    const metrics=document.createElement('details');
+    metrics.append(textNode('summary',`有效指标窗口（${windows.length}）`));
+    for (const window of windows) {
+      const {candidate,baseline,source,replicas}=window.samples;
+      metrics.append(textNode('h6',`${serviceName(window.service_id)} · 波次 ${window.wave}`),
+        textNode('p',`${trainTime(window.window_start)} 至 ${trainTime(window.window_end)} · 部署 ${source.deployment_id}`),
+        textNode('p',`B ${candidate.requests} 次请求 / ${candidate.errors} 次错误${candidate.rate_bps===null?'':`（${candidate.rate_bps/100}%）`} · A ${baseline.requests} 次请求 / ${baseline.errors} 次错误${baseline.rate_bps===null?'':`（${baseline.rate_bps/100}%）`} · 副本 ${replicas.candidate}/${replicas.baseline}`),
+        trainDigest('指标回执',window.receipt_digest));
+    }
+    panel.append(metrics);
+  }
 }
 
 function trainObservation(observation,plan) {

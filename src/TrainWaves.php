@@ -24,6 +24,7 @@ final readonly class TrainWaves
         if ($t['train_rev']!==$revision || !in_array($t['state'],['frozen','scheduled'],true)) {
             throw new Problem(409,'train_revision_changed');
         }
+        TrainCanary::ensureLegacyMode($this->store,$id,$revision);
         $env=$this->envs->authorized($actor,$project,$t['production_id']);
         $min=Input::integer($input,'min_requests',1,1000000000);
         $bps=Input::integer($input,'max_error_bps',0,10000);
@@ -82,6 +83,7 @@ final readonly class TrainWaves
         }
         return $this->store->transaction(function () use ($actor,$project,$id,$scope,$query,$digest,$min,$bps,$seconds,$baseline,$waves,$env,$revision) {
             $this->projects->lockForRelease($actor,$project);
+            TrainCanary::ensureLegacyMode($this->store,$id,$revision);
             $live=$this->trains->current($actor,$project,$id);
             if ($live['train_rev']!==$revision || !in_array($live['state'],['frozen','scheduled'],true) ||
                 $this->envs->authorized($actor,$project,$live['production_id'])['environment_rev']!==$env['environment_rev']) {
@@ -281,6 +283,8 @@ final readonly class TrainWaves
         return $this->store->transaction(function () use ($actor,$project,$id,$wave,$key,$hash,$rev,$obs,$approval) {
             $this->projects->lockForRelease($actor,$project);
             $w=$this->wave($actor,$project,$id,$wave);
+            TrainCanary::ensureLegacyMode($this->store,$id,$w['revision']);
+            TrainCanary::environmentFence($this->store,$actor->tenantId,$project,$w['production_id'],$id);
             $this->store->one('SELECT id FROM train_waves WHERE id=? FOR UPDATE',[$wave]);
             $reused=$this->store->one('SELECT wave_id FROM train_executions WHERE tenant_id=? AND request_key=?',[$actor->tenantId,$key]);
             if ($reused && $reused['wave_id']!==$wave) {

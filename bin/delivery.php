@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use DevDelivery\Accounts;
 use DevDelivery\Audit;
+use DevDelivery\CanaryWorker;
 use DevDelivery\Problem;
 use DevDelivery\Schema;
 use DevDelivery\Store;
@@ -12,10 +13,11 @@ use DevDelivery\TrainExecution;
 require dirname(__DIR__) . '/src/bootstrap.php';
 
 $command = $argv[1] ?? '';
-if (!in_array($command, ['migrate', 'health', 'create-tenant','train-step','train-worker','train-pilot'], true)
-    || count($argv) !== match ($command) {'create-tenant'=>6,'train-step'=>3,'train-pilot'=>4,default=>2}) {
+if (!in_array($command, ['migrate', 'health', 'create-tenant','train-step','train-worker','train-pilot','train-canary-step'], true)
+    || count($argv) !== match ($command) {'create-tenant'=>6,'train-step','train-canary-step'=>3,'train-pilot'=>4,default=>2}) {
     fwrite(STDERR, "Usage: php bin/delivery.php migrate|health|create-tenant TENANT NAME ADMIN_EMAIL ADMIN_NAME\n");
     fwrite(STDERR, "       php bin/delivery.php train-step EXECUTION_ID\n");
+    fwrite(STDERR, "       php bin/delivery.php train-canary-step POLICY_ID\n");
     fwrite(STDERR, "       php bin/delivery.php train-worker\n");
     fwrite(STDERR, "       php bin/delivery.php train-pilot TENANT preflight|backfill|enable|drain|pending\n");
     exit(2);
@@ -37,7 +39,9 @@ try {
         $audit=new Audit($store);
         $projects=new Projects($store,new Accounts($store,$audit),$audit);
         $worker=new TrainExecution($store,$projects,$audit);
+        $canary=new CanaryWorker($store,$projects,$audit);
         $after=0;
+        $canaryAfter=0;
         while (true) {
             $batch=$store->all("SELECT e.id FROM train_executions e JOIN train_waves w ON w.id=e.wave_id
                 JOIN train_wave_plans p ON p.id=w.plan_id JOIN release_trains t ON t.id=p.train_id
@@ -55,17 +59,27 @@ try {
                     fwrite(STDERR,json_encode(['execution_id'=>$after,'error'=>$error->reason]).PHP_EOL);
                 }
             }
-            if (count($batch)<32) {
-                $after=0;
-                sleep(2);
+            $canaries=$store->all("SELECT id FROM train_canary_policies WHERE id>? AND state IN ('running','recovering') ORDER BY id LIMIT 32",[$canaryAfter]);
+            foreach ($canaries as $item) {
+                $canaryAfter=$item['id'];
+                try {
+                    $status=$canary->step($canaryAfter);
+                    echo json_encode(['canary_id'=>$canaryAfter,'state'=>$status['state'],'gate'=>$status['gate'],'reason'=>$status['reason']], JSON_THROW_ON_ERROR),PHP_EOL;
+                } catch (Problem $error) {
+                    fwrite(STDERR,json_encode(['canary_id'=>$canaryAfter,'error'=>$error->reason]).PHP_EOL);
+                }
             }
+            if (count($batch)<32) $after=0;
+            if (count($canaries)<32) $canaryAfter=0;
+            if (!$after && !$canaryAfter) sleep(2);
         }
-    } elseif ($command==='train-step') {
+    } elseif ($command==='train-step' || $command==='train-canary-step') {
         $id=filter_var($argv[2],FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
         if (!$id) throw new Problem(422,'invalid_execution_id');
         $audit=new Audit($store);
         $projects=new Projects($store,new Accounts($store,$audit),$audit);
-        $result=(new TrainExecution($store,$projects,$audit))->step($id);
+        $result=$command==='train-step' ? (new TrainExecution($store,$projects,$audit))->step($id)
+            : (new CanaryWorker($store,$projects,$audit))->step($id);
     } else {
         if (stream_isatty(STDIN)) {
             fwrite(STDERR, "Administrator password (input is visible): ");

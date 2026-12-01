@@ -9,6 +9,7 @@
   <script src="/testing.js" defer></script>
   <script src="/release.js" defer></script>
   <script src="/release-trains.js" defer></script>
+  <script src="/incidents.js" defer></script>
   <script src="/deployments.js" defer></script>
   <script src="/signoffs.js" defer></script>
   <script src="/operations.js" defer></script>
@@ -368,6 +369,16 @@
               <label>复测结论<textarea name="note" required></textarea></label>
               <button>确认复测并关闭</button>
             </form>
+          </section>
+          <section class="panel">
+            <h2>生产事故与值班</h2>
+            <button type="button" id="open-incidents">打开事故工作台</button>
+            <div id="incident-board" hidden>
+              <div id="incident-nav"></div>
+              <div id="incident-roster"></div>
+              <div id="incident-list" class="item-list"></div>
+              <div id="incident-detail"></div>
+            </div>
           </section>
           <section class="panel">
             <h2>发布列车</h2>

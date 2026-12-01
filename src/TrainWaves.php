@@ -330,6 +330,7 @@ final readonly class TrainWaves
             }
             $baseline=json_decode($this->store->one('SELECT baseline FROM train_wave_plans WHERE id=?',[$w['plan_id']])['baseline'],true,flags:JSON_THROW_ON_ERROR);
             foreach (json_decode($v['manifest'],true,flags:JSON_THROW_ON_ERROR)['components'] as $pin) {
+                IncidentFreeze::guard($this->store,$actor->tenantId,$project,$w['production_id'],$pin['service_id'],$pin['artifact_id'],$pin['digest']);
                 foreach ($w['targets'] as $node) {
                     $this->store->execute('INSERT INTO train_target_operations (execution_id,node,service_id,artifact_id,digest,previous_digest,operation_key)
                         VALUES (?,?,?,?,?,?,?)',[$execution,$node,$pin['service_id'],$pin['artifact_id'],$pin['digest'],$baseline[$node][$pin['service_id']],bin2hex(random_bytes(16))]);

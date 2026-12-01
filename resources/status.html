@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>服务状态公告</title>
+  <link rel="stylesheet" href="/workspace.css">
+  <script src="/status.js" defer></script>
+</head>
+<body>
+  <main class="panel">
+    <h1>服务状态公告</h1>
+    <p id="status-feedback" role="status">正在读取最新公告…</p>
+    <section id="status-notice" hidden>
+      <h2 id="status-service"></h2>
+      <dl>
+        <dt>处置进度</dt><dd id="status-phase"></dd>
+        <dt>服务影响</dt><dd id="status-impact"></dd>
+        <dt>下次更新</dt><dd id="status-next"></dd>
+      </dl>
+    </section>
+    <button id="status-refresh" type="button">刷新公告</button>
+  </main>
+</body>
+</html>

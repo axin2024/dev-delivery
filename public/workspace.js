@@ -24,6 +24,16 @@ const eventTitles = {
   ownership_transferred: '移交责任人', review_package_created: '生成外部交付包', review_grant_saved: '授权交付包', review_grant_revoked: '撤回交付包授权'
 };
 const errors = {
+  duty_window_overlap: '这段时间已有值班安排，请查看班次后调整时段。',
+  current_duty_required: '当前时段的值班员或代理人可以接手这件事故。',
+  incident_service_frozen: '此服务已冻结。请查看事故记录中的恢复负责人和已批准制品。',
+  incident_artifact_mismatch: '制品摘要或提交与签名构建不一致。',
+  approved_incident_deployment_required: '请先完成独立审批，并部署对应的修复制品。',
+  verified_recovery_deployment_required: '还未取得对应服务和环境的修复部署回执。',
+  two_healthy_windows_required: '仍需两个连续、样本充足且未过期的健康窗口。刷新部署观测后再核验。',
+  incident_runtime_changed: '部署端当前版本与修复回执不同，请重新核对实际部署。',
+  next_update_must_be_future: '下次更新时间须晚于当前 UTC 时间。',
+  alert_source_revision_changed: '凭据版本已变化，请核对当前版本后再提交。',
   invalid_credentials: '租户、邮箱或密码有误。',
   baseline_scope_changed: '范围已更新，请重新打开项目核对。',
   baseline_scope_already_frozen: '这份范围已冻结，请查看已冻结基线。',
@@ -811,6 +821,7 @@ async function viewSnapshot(repo, id, focusSnapshot = false) {
   if (!snapshot.build_runs.length) article.append(textNode('p', '等待构建回执'));
   for (const build of snapshot.build_runs) {
     const record = document.createElement('details');
+    record.dataset.buildId = build.id;
     record.append(textNode('summary', '构建 #' + build.id + ' · ' + build.provider_run_id + ' · ' + buildStatus[build.status]),
       textNode('p', '执行序号 ' + build.run_sequence + ' · 更新时间 ' + build.updated_at + ' UTC'));
     article.append(record);
@@ -834,6 +845,8 @@ function readRepositoryEvents(id) {
 }
 
 function resetDeliveryViews() {
+  $('incident-board').hidden = true;
+  for (const id of ['incident-nav','incident-roster','incident-list','incident-detail']) $(id).replaceChildren();
   $('train-board').hidden = true;
   for (const id of ['train-services','train-environments','train-calendar','train-editors','train-list','train-detail']) $(id).replaceChildren();
   state.scope = state.baseline = state.change = state.work = state.sprint = state.repository = null;

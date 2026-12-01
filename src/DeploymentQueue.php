@@ -48,6 +48,7 @@ final readonly class DeploymentQueue
                 if ($digest !== $candidate['manifest']['artifact_sha256']) {
                     throw new Problem(409, 'deployment_artifact_mismatch');
                 }
+                IncidentFreeze::guardArtifact($this->store,$actor->tenantId,$project,$environmentId,$artifactId,$digest);
                 $this->validatePromotion($actor, $project, $env, $candidate, $sourceId);
                 $gate = $env['stage'] === 'production' ? $candidate['gate_digest'] : null;
                 $restore = null;

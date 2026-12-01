@@ -170,6 +170,7 @@ final readonly class DeploymentReceipts
         if ($row['kind'] === 'rollback') {
             return;
         }
+        IncidentFreeze::guardArtifact($this->store,$tenant,$project,$row['environment_id'],$row['artifact_id'],$row['artifact_sha256']);
         $candidate = $this->store->one('SELECT state, production_environment_id, production_base_id FROM release_candidates
             WHERE tenant_id=? AND project_id=? AND id=?',
             [$tenant, $project, $row['candidate_id']]);

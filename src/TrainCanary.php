@@ -149,6 +149,7 @@ final readonly class TrainCanary
             }
             foreach ($row['policy']['components'] as $component) {
                 $from = $wave === 1 ? $component['baseline'] : $this->observed($row['id'], $component['service_id'], $wave - 1);
+                IncidentFreeze::guard($this->store,$actor->tenantId,$project,$live['production_id'],$component['service_id'],$component['build']['artifact_id'],$component['build']['digest']);
                 $this->queue($row, $component, $actor->accountId, $wave, 'deploy', $from,
                     ['candidate_digest' => $component['build']['digest'], 'baseline_digest' => $component['healthy_digest'],
                         'traffic_bps' => $row['policy']['traffic_waves'][$wave - 1]]);

@@ -73,6 +73,10 @@ fieldset { display: grid; gap: .7rem; margin: .7rem 0; border: 1px solid #cdd9e2
 .train-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(22rem,100%),1fr)); gap:1.2rem; }
 #train-board article { overflow-wrap:anywhere; }
 #train-detail { min-width: 0; overflow-wrap: anywhere; }
+#incident-board { min-width: 0; overflow-wrap: anywhere; }
+#incident-nav { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; }
+#incident-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#incident-detail h4, #incident-roster h4 { margin-bottom: .35rem; }
 .service-dependency { margin-block: .4rem; padding: .55rem .65rem; border: 1px solid #dce5ec; border-radius: .4rem; }
 .service-dependency h4 { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .6rem; margin: 0; }
 .service-dependency p { margin: .4rem 0; }

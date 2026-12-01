@@ -17,8 +17,8 @@ from release_services_http import run as setup
 from release_trains_http import instant
 
 
-def run(origin, peer, fixture, evidence):
-    tenant, password, admin, product, engineer, release, base, _, _, _ = setup(origin)
+def run(origin, peer, fixture, evidence, incidents=False):
+    tenant, password, admin, product, engineer, release, base, catalog_services, _, _ = setup(origin)
     tester, tester_id = member(admin, origin, tenant, password, "tester")
     reader = Session(peer)
     reader.login(tenant, "business@example.test", password)
@@ -90,6 +90,8 @@ def run(origin, peer, fixture, evidence):
 
     def prepare(code):
         production = environment(code, "production")
+        if incidents and code=="blocked-rollout":
+            incident.hold_other_service(catalog_services[0],production)
         target = dict(scope=f"{scope}:{base.split('/')[-1]}:{production}", service=service, deployment_key=connection["deployment_key"])
         fixture.seed(target, stable)
         train = release.call(base+"/release-trains", "POST", dict(code=code, title=code, baseline_id=baseline, service_ids=[service],
@@ -135,16 +137,29 @@ def run(origin, peer, fixture, evidence):
     healthy, approval, _, target, policy = prepare("healthy-rollout")
     deployed = worker(policy)
     assert deployed["opened_at"] and fixture.actual(target)["traffic_bps"] == 1000
+    if incidents:
+        from incident_release import ProductionIncident
+        incident = ProductionIncident(origin, peer, base, service, target, engineer, release, reader, owner)
+        incident.open(fixture.actual(target))
     healthy_windows = windows(target, deployed, [(100, 1), (125, 2)])
     fixture.windows[fixture.key(target)].append(healthy_windows[1])
     assert tester.call(healthy+"/refresh", "POST", approval)["plan"]["gate"] == "allowed"
     assert len(reader.call(healthy)["windows"]) == 2
+    if incidents:
+        assert release.call(healthy+"/advance","POST",dict(approval,wave=2),409)["error"]=="incident_service_frozen"
+        incident.approve(pin,sha)
     queued = release.call(healthy+"/advance", "POST", dict(approval,wave=2), 202)
     assert queued["current_wave"] == 2
     deployed = worker(policy)
     assert fixture.actual(target)["traffic_bps"] == 10000
+    if incidents:
+        windows(target,deployed,[(130,2)])
+        assert worker(policy)["gate"]!="allowed"
+        assert release.call(incident.path+"/restore","POST",{"reason":"检查健康窗口"},409)["error"]=="two_healthy_windows_required"
     windows(target, deployed, [(130, 2), (101, 2)])
     assert worker(policy)["state"] == "completed"
+    if incidents:
+        incident.close(fixture.actual(target),signed(origin,key,good)["build_id"],evidence)
     healthy_evidence = reader.call(healthy)
     assert {window["wave"] for window in healthy_evidence["windows"]} == {1,2}
 
@@ -176,6 +191,13 @@ def run(origin, peer, fixture, evidence):
     assert fixture.operations(target)[-1] == (restored["operation_key"], "canary-restore")
     assert len(fixture.operations(target)) == 2
     assert [found for _,key,found in fixture.lookups if key == restored["operation_key"]] == [False,True]
+    if incidents:
+        assert reader.call(incident.other_path)["recovered_at"] is None
+        assert restored["receipt"]["observed"]["baseline_digest"]==stable
+        current_revision=engineer.call(service_path)["revision"]
+        engineer.call(service_path+"/dependencies","PUT",dict(revision=current_revision,upstream_ids=[catalog_services[2]]))
+        incident.verify_shared_dependency(catalog_services[0],catalog_services[2],healthy_evidence["actions"][-1]["receipt"]["observed"])
+        incident.browser(origin,tenant,password,evidence)
     evidence.joinpath("canary-receipts.json").write_text(json.dumps(dict(healthy=healthy_evidence,recovered=recovered),indent=2),encoding="utf-8")
     browser(origin, tenant, password, evidence, healthy, bad)
     print("DEV-01 to DEV-06: verified signed CI, a healthy 10% to 100% rollout, stale and wrong-scope metrics, and one committed restoration across a lost response.")
@@ -224,6 +246,6 @@ if __name__ == "__main__":
         os.environ["DELIVERY_TRAIN_ADAPTER_TOKEN"], os.environ["DELIVERY_TRAIN_METRICS_TOKEN"],
         urlparse(os.environ["DELIVERY_TRAIN_ADAPTER_URL"]).port)
     try:
-        run(sys.argv[1], sys.argv[2], fixture, output)
+        run(sys.argv[1], sys.argv[2], fixture, output, "--incidents" in sys.argv[3:])
     finally:
         fixture.close()

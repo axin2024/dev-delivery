@@ -109,9 +109,12 @@ final readonly class TrainExecution
         return $result;
     }
 
-    private function permitted(Actor $actor,array $ctx): bool
+    private function permitted(Actor $actor,array $ctx,array $op): bool
     {
         $c=$this->context($ctx['execution_id']);
+        if (IncidentFreeze::blocking($this->store,$c['tenant_id'],$c['project_id'],$c['production_id'],$op['service_id'],$op['artifact_id'],$op['digest'])!==null) {
+            return false;
+        }
         if ($c['train_state']!=='running' || $c['revision']!==$c['train_rev']) {
             return false;
         }
@@ -138,7 +141,7 @@ final readonly class TrainExecution
             if ($op['state']==='working' && $this->store->one('SELECT 1 FROM train_target_operations WHERE id=? AND lease_until>UTC_TIMESTAMP(6)',[$op['id']])) {
                 return ['result'=>'busy'];
             }
-            if ($op['state']==='waiting' && !$this->permitted($actor,$c)) {
+            if ($op['state']==='waiting' && !$this->permitted($actor,$c,$op)) {
                 return ['result'=>'paused'];
             }
             $op['lease_token']=bin2hex(random_bytes(16));
@@ -161,7 +164,7 @@ final readonly class TrainExecution
             }
             if ($prior['found']) {
                 $receipt=$prior['receipt'];
-            } elseif (!$this->permitted($actor,$c)) {
+            } elseif (!$this->permitted($actor,$c,$op)) {
                 $state='waiting';
             } elseif ($actual['digest']!==$op['previous_digest']) {
                 $state='failed';

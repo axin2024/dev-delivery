@@ -137,7 +137,11 @@ final readonly class CanaryWorker
         if ($live['state'] !== $state || $live['current_wave'] !== $action['wave']) return false;
         $actor = $this->accounts->find($plan['tenant_id'], $action['requested_by']);
         $train = (new ReleaseTrains($this->store, $this->projects, $this->audit))->current($actor, $plan['project_id'], $plan['train_id']);
-        if ($action['kind'] === 'deploy') return $this->canary->deploymentAuthorized($actor, $plan, $train);
+        if ($action['kind'] === 'deploy') {
+            $expected=is_string($action['expected'])?json_decode($action['expected'],true,flags:JSON_THROW_ON_ERROR):$action['expected'];
+            return IncidentFreeze::blocking($this->store,$plan['tenant_id'],$plan['project_id'],$train['production_id'],$action['service_id'],
+                $expected['artifact_id'],$expected['to']['candidate_digest'])===null && $this->canary->deploymentAuthorized($actor,$plan,$train);
+        }
         $env = (new TrainEnvironments($this->store, $this->projects, $this->audit))->authorized($actor, $plan['project_id'], $train['production_id']);
         return $train['train_rev'] === $plan['revision'] && $train['state'] === 'paused'
             && $env['environment_rev'] === $plan['production_rev'] && $env['owner_id'] === $actor->accountId;

@@ -7,12 +7,18 @@ require dirname(__DIR__) . '/src/bootstrap.php';
 
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-if (PHP_SAPI === 'cli-server' && in_array($path, ['/workspace.js', '/testing.js', '/release.js', '/release-trains.js', '/deployments.js', '/signoffs.js', '/operations.js', '/workspace.css'], true)) {
+if (PHP_SAPI === 'cli-server' && in_array($path, ['/workspace.js', '/testing.js', '/release.js', '/release-trains.js', '/deployments.js', '/signoffs.js', '/operations.js', '/incidents.js', '/status.js', '/workspace.css'], true)) {
     return false;
 }
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
 header("Content-Security-Policy: default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+if ($method === 'GET' && is_string($path) && preg_match('~^/status/[0-9a-f]{32}$~D',$path)) {
+    header('Content-Type: text/html; charset=utf-8');
+    header('Cache-Control: no-store');
+    readfile(dirname(__DIR__) . '/resources/status.html');
+    exit;
+}
 if ($method === 'GET' && $path === '/') {
     header('Content-Type: text/html; charset=utf-8');
     header('Cache-Control: no-store');

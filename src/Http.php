@@ -27,6 +27,15 @@ final class Http
             $projects = new Projects($store, $accounts, $audit);
             $git = new GitDelivery($store, $projects, $audit);
             $gitEvents = new GitEvents($store, $projects, $git);
+            if ($method==='GET' && preg_match('~^/api/status/([0-9a-f]{32})$~D',$path,$m)) {
+                $this->respond(200,(new IncidentReview($store,$projects,$audit))->publicView($m[1]));
+                return;
+            }
+            if ($path==='/api/connectors/incident-alerts') {
+                if ($method!=='POST') {throw new Problem(405,'method_not_allowed');}
+                $this->respond(200,(new IncidentAlerts($store,$projects,$audit))->receive($_SERVER['HTTP_AUTHORIZATION']??'',$this->rawJson()));
+                return;
+            }
             if (preg_match('~\A/api/connectors/git/([0-9a-f]{32})\z~', $path, $connector)) {
                 if ($method !== 'POST') {
                     throw new Problem(405, 'method_not_allowed');
@@ -76,6 +85,40 @@ final class Http
             if ($actor->has(Actor::EXTERNAL_REVIEWER)) {
                 [$status, $result, $filename] = (new OperationsHttp($store, $projects, $accounts, $audit))->external(
                     $method, $actor, $path, $this->cursor());
+            } elseif (preg_match('~^/api/projects/([1-9][0-9]{0,17})/release-services/([1-9][0-9]{0,17})/duty(?:/([1-9][0-9]{0,17})/delegations)?$~D',$path,$m)) {
+                $duty=new IncidentDuty($store,$projects,$audit);
+                [$status,$result]=match ($method) {
+                    'GET'=>!isset($m[3])?[200,$duty->roster($actor,(int)$m[1],(int)$m[2],$this->cursor())]:throw new Problem(405,'method_not_allowed'),
+                    'POST'=>[201,$duty->plan($actor,(int)$m[1],(int)$m[2],$input,isset($m[3])?(int)$m[3]:null)],
+                    default=>throw new Problem(405,'method_not_allowed'),
+                };
+            } elseif ($method==='POST' && preg_match('~^/api/projects/([1-9][0-9]{0,17})/release-services/([1-9][0-9]{0,17})/alert-sources/([1-9][0-9]{0,17})$~D',$path,$m)) {
+                [$status,$result]=[201,(new IncidentAlerts($store,$projects,$audit))->configure($actor,(int)$m[1],(int)$m[2],(int)$m[3],$input)];
+            } elseif ($method==='POST' && preg_match('~^/api/projects/([1-9][0-9]{0,17})/incidents/([1-9][0-9]{0,17})/(notices|restore|followups)(?:/([1-9][0-9]{0,17})/verify)?$~D',$path,$m)) {
+                $review=new IncidentReview($store,$projects,$audit);
+                [$status,$result]=match([$m[3],isset($m[4])]) {
+                    ['notices',false]=>[201,$review->publish($actor,(int)$m[1],(int)$m[2],$input)],
+                    ['restore',false]=>[200,$review->restore($actor,(int)$m[1],(int)$m[2],$input)],
+                    ['followups',false]=>[201,$review->task($actor,(int)$m[1],(int)$m[2],$input)],
+                    ['followups',true]=>[200,$review->verifyTask($actor,(int)$m[1],(int)$m[2],(int)$m[4],$input)],
+                    default=>throw new Problem(404,'route_not_found'),
+                };
+            } elseif ($method==='POST' && preg_match('~^/api/projects/([1-9][0-9]{0,17})/incidents/([1-9][0-9]{0,17})/services/([1-9][0-9]{0,17})/(freeze|hotfix|approve-hotfix)$~D',$path,$m)) {
+                $freeze=new IncidentFreeze($store,$projects,$audit);
+                [$status,$result]=[200,$m[4]==='freeze'?$freeze->hold($actor,(int)$m[1],(int)$m[2],(int)$m[3],$input)
+                    :$freeze->fix($actor,(int)$m[1],(int)$m[2],(int)$m[3],$input,$m[4]==='approve-hotfix')];
+            } elseif (preg_match('~^/api/projects/([1-9][0-9]{0,17})/incidents(?:/(handover|[1-9][0-9]{0,17})(?:/(acknowledge|impact))?)?$~D',$path,$m)) {
+                $command=new IncidentCommand($store,$projects,$audit);
+                $project=(int)$m[1];
+                $item=$m[2]??'';
+                $action=$m[3]??'';
+                [$status,$result]=match(true) {
+                    $method==='GET' && $action==='' && ($item==='' || $item==='handover')=>[200,$command->listing($actor,$project,$this->cursor(),$item==='handover')],
+                    $method==='GET' && $action==='' && ctype_digit($item)=>[200,$command->detail($actor,$project,(int)$item,$this->cursor())],
+                    $method==='POST' && $action==='acknowledge' && ctype_digit($item)=>[200,$command->acknowledge($actor,$project,(int)$item)],
+                    $method==='PUT' && $action==='impact' && ctype_digit($item)=>[200,$command->impact($actor,$project,(int)$item,$input)],
+                    default=>throw new Problem(405,'method_not_allowed'),
+                };
             } elseif ($path === '/api/accounts') {
                 [$status, $result] = match ($method) {
                     'GET' => [200, $accounts->listing($actor, $this->cursor())],
